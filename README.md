@@ -13,8 +13,8 @@
 ## 구조
 ```
 internal/core/   결정론적 핵심: 상태 머신·게이트·선별·변경 감지  ← 구현됨
-internal/github/ 이슈·PR·라벨 어댑터
-internal/ai/     세션 러너 (claude -p, 턴 한도, draft PR 복구)
+internal/github/ 이슈·PR·라벨 어댑터(gh CLI)와 규약  ← 구현됨
+internal/ai/     세션 러너(claude -p, 턴 한도), draft PR 복구  ← 구현됨
 internal/nodes/  upstream · spec-drive · dev · verify · audit
 adapters/        입력(기획서)·출력(배포, FE 이슈) — 프로젝트별
 cmd/graph/       CLI (status, run <node>, init)

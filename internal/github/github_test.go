@@ -1,0 +1,107 @@
+package github
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/pdh9523/uroboros-graph/internal/execx"
+)
+
+func fakeGH(out string) (*Client, *execx.Fake) {
+	f := &execx.Fake{Handler: func(execx.Cmd) (execx.Result, error) { return execx.Result{Stdout: out}, nil }}
+	return &Client{R: f, Repo: "o/spec"}, f
+}
+
+func TestListIssuesParsesAndPassesFilters(t *testing.T) {
+	c, f := fakeGH(`[{"number":7,"title":"Q","body":"b","state":"OPEN","url":"u","labels":[{"name":"question"},{"name":"req:LOGIN-1"}]}]`)
+	got, err := c.ListIssues(context.Background(), "open", "question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Issue{{7, "Q", "b", "OPEN", "u", []string{"question", "req:LOGIN-1"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v", got)
+	}
+	line := f.Lines()[0]
+	for _, frag := range []string{"issue list", "--state open", "--label question", "-R o/spec"} {
+		if !strings.Contains(line, frag) {
+			t.Errorf("호출에 %q 없음: %s", frag, line)
+		}
+	}
+}
+
+func TestListPRsAndFindOpenPR(t *testing.T) {
+	c, _ := fakeGH(`[{"number":3,"title":"t","headRefName":"spec/A","isDraft":true,"state":"OPEN","url":"u3","labels":[]}]`)
+	pr, err := c.FindOpenPR(context.Background(), "spec/A")
+	if err != nil || pr == nil || pr.Number != 3 || !pr.Draft {
+		t.Fatalf("pr=%+v err=%v", pr, err)
+	}
+	if pr, _ := c.FindOpenPR(context.Background(), "spec/none"); pr != nil {
+		t.Error("없는 브랜치인데 PR이 반환됨")
+	}
+}
+
+func TestIssueCommentsParses(t *testing.T) {
+	c, _ := fakeGH(`{"comments":[{"body":"a"},{"body":"b"}]}`)
+	got, err := c.IssueComments(context.Background(), 1)
+	if err != nil || !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Fatalf("got %v err %v", got, err)
+	}
+}
+
+func TestCommandFailureSurfacesStderr(t *testing.T) {
+	f := &execx.Fake{Handler: func(execx.Cmd) (execx.Result, error) {
+		return execx.Result{ExitCode: 1, Stderr: "boom"}, nil
+	}}
+	c := &Client{R: f, Repo: "o/r"}
+	if _, err := c.ListPRs(context.Background(), "open"); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("stderr가 오류에 담기지 않음: %v", err)
+	}
+}
+
+func TestBlocked(t *testing.T) {
+	issues := []Issue{
+		{State: "OPEN", Labels: []string{"question", "req:A"}},
+		{State: "CLOSED", Labels: []string{"question", "req:B"}}, // 해결된 질문은 막지 않음
+		{State: "OPEN", Labels: []string{"bug", "req:C"}},        // 질문이 아님
+	}
+	prs := []PR{
+		{State: "OPEN", Labels: []string{"req:D"}},
+		{State: "OPEN", Head: "spec/E"},
+		{State: "MERGED", Head: "spec/F"},
+	}
+	got := Blocked(issues, prs, "spec/")
+	want := map[string]bool{"A": true, "D": true, "E": true}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v want %v", got, want)
+	}
+}
+
+func TestTrailingTurnLimits(t *testing.T) {
+	tl, ok := MarkerTurnLimit, MarkerSessionOK
+	cases := []struct {
+		name string
+		in   []string
+		want int
+	}{
+		{"없음", nil, 0},
+		{"연속 3회", []string{tl, tl, tl}, 3},
+		{"사이에 일반 코멘트는 무시", []string{tl, "사람 코멘트", tl}, 2},
+		{"정상 종료가 끊는다", []string{tl, tl, ok, tl}, 1},
+		{"정상 종료가 마지막", []string{tl, tl, ok}, 0},
+	}
+	for _, tc := range cases {
+		if got := TrailingTurnLimits(tc.in); got != tc.want {
+			t.Errorf("%s: got %d want %d", tc.name, got, tc.want)
+		}
+	}
+	ten := make([]string, 10)
+	for i := range ten {
+		ten[i] = tl
+	}
+	if !NeedsHuman(ten, 10) || NeedsHuman(ten[:9], 10) {
+		t.Error("연속 10회 한도 판정이 틀림")
+	}
+}

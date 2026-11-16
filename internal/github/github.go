@@ -1,0 +1,170 @@
+// Package github는 gh CLI로 이슈·PR·라벨을 다루는 어댑터다.
+// 사람과의 소통(질문 이슈, PR 승인)은 전부 여기를 통한다.
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/pdh9523/uroboros-graph/internal/execx"
+)
+
+type Issue struct {
+	Number int
+	Title  string
+	Body   string
+	State  string
+	URL    string
+	Labels []string
+}
+
+type PR struct {
+	Number int
+	Title  string
+	Head   string // 브랜치명
+	Draft  bool
+	State  string
+	URL    string
+	Labels []string
+}
+
+// Client는 한 저장소("owner/name")에 대한 gh 호출을 담당한다.
+type Client struct {
+	R    execx.Runner
+	Repo string
+}
+
+func (c *Client) gh(ctx context.Context, args ...string) (string, error) {
+	r, err := execx.Ok(c.R.Run(ctx, execx.Cmd{Name: "gh", Args: append(args, "-R", c.Repo)}))
+	return r.Stdout, err
+}
+
+type ghLabel struct {
+	Name string `json:"name"`
+}
+
+func names(ls []ghLabel) []string {
+	out := make([]string, len(ls))
+	for i, l := range ls {
+		out[i] = l.Name
+	}
+	return out
+}
+
+// ListIssues는 상태와 라벨(모두 만족)로 이슈를 조회한다. state: open|closed|all
+func (c *Client) ListIssues(ctx context.Context, state string, labels ...string) ([]Issue, error) {
+	args := []string{"issue", "list", "--state", state, "--limit", "500", "--json", "number,title,body,state,url,labels"}
+	for _, l := range labels {
+		args = append(args, "--label", l)
+	}
+	out, err := c.gh(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		Number int       `json:"number"`
+		Title  string    `json:"title"`
+		Body   string    `json:"body"`
+		State  string    `json:"state"`
+		URL    string    `json:"url"`
+		Labels []ghLabel `json:"labels"`
+	}
+	if err := json.Unmarshal([]byte(out), &raw); err != nil {
+		return nil, fmt.Errorf("이슈 목록 파싱: %w", err)
+	}
+	res := make([]Issue, len(raw))
+	for i, r := range raw {
+		res[i] = Issue{r.Number, r.Title, r.Body, r.State, r.URL, names(r.Labels)}
+	}
+	return res, nil
+}
+
+// CreateIssue는 이슈를 만들고 URL을 돌려준다.
+func (c *Client) CreateIssue(ctx context.Context, title, body string, labels ...string) (string, error) {
+	args := []string{"issue", "create", "--title", title, "--body", body}
+	for _, l := range labels {
+		args = append(args, "--label", l)
+	}
+	out, err := c.gh(ctx, args...)
+	return strings.TrimSpace(out), err
+}
+
+func (c *Client) CommentIssue(ctx context.Context, number int, body string) error {
+	_, err := c.gh(ctx, "issue", "comment", strconv.Itoa(number), "--body", body)
+	return err
+}
+
+// IssueComments는 이슈 코멘트 본문을 시간순으로 돌려준다.
+func (c *Client) IssueComments(ctx context.Context, number int) ([]string, error) {
+	out, err := c.gh(ctx, "issue", "view", strconv.Itoa(number), "--json", "comments")
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		Comments []struct {
+			Body string `json:"body"`
+		} `json:"comments"`
+	}
+	if err := json.Unmarshal([]byte(out), &raw); err != nil {
+		return nil, fmt.Errorf("코멘트 파싱: %w", err)
+	}
+	res := make([]string, len(raw.Comments))
+	for i, cm := range raw.Comments {
+		res[i] = cm.Body
+	}
+	return res, nil
+}
+
+func (c *Client) AddIssueLabel(ctx context.Context, number int, label string) error {
+	_, err := c.gh(ctx, "issue", "edit", strconv.Itoa(number), "--add-label", label)
+	return err
+}
+
+// ListPRs는 PR을 조회한다. state: open|closed|merged|all
+func (c *Client) ListPRs(ctx context.Context, state string) ([]PR, error) {
+	out, err := c.gh(ctx, "pr", "list", "--state", state, "--limit", "500",
+		"--json", "number,title,headRefName,isDraft,state,url,labels")
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		Number int       `json:"number"`
+		Title  string    `json:"title"`
+		Head   string    `json:"headRefName"`
+		Draft  bool      `json:"isDraft"`
+		State  string    `json:"state"`
+		URL    string    `json:"url"`
+		Labels []ghLabel `json:"labels"`
+	}
+	if err := json.Unmarshal([]byte(out), &raw); err != nil {
+		return nil, fmt.Errorf("PR 목록 파싱: %w", err)
+	}
+	res := make([]PR, len(raw))
+	for i, r := range raw {
+		res[i] = PR{r.Number, r.Title, r.Head, r.Draft, r.State, r.URL, names(r.Labels)}
+	}
+	return res, nil
+}
+
+// FindOpenPR은 head 브랜치로 열려 있는 PR을 찾는다. 없으면 nil.
+func (c *Client) FindOpenPR(ctx context.Context, head string) (*PR, error) {
+	prs, err := c.ListPRs(ctx, "open")
+	if err != nil {
+		return nil, err
+	}
+	for i := range prs {
+		if prs[i].Head == head {
+			return &prs[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// CreateDraftPR은 draft PR을 만들고 URL을 돌려준다.
+func (c *Client) CreateDraftPR(ctx context.Context, head, base, title, body string) (string, error) {
+	out, err := c.gh(ctx, "pr", "create", "--draft", "--head", head, "--base", base, "--title", title, "--body", body)
+	return strings.TrimSpace(out), err
+}
