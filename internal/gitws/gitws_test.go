@@ -93,3 +93,71 @@ func TestCheckoutExistingRemoteBranchContinuesWork(t *testing.T) {
 		t.Errorf("이전 작업을 이어받지 못함: %v %q", err, b)
 	}
 }
+
+// 브랜치가 만들어진 뒤 Base가 앞서 나간 경우: 이어받을 때 최신 Base가 합쳐져 있어야 한다.
+func TestCheckoutExistingBranchMergesAdvancedBase(t *testing.T) {
+	_, repo := setup(t)
+	ctx := context.Background()
+	w := &Worktrees{R: execx.OS{}, Repo: repo, Base: "main", Dir: t.TempDir()}
+
+	dir, _, cleanup, err := w.Checkout(ctx, "spec/B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "b.md"), []byte("B 작업"), 0o644)
+	sh(t, dir, "add", "-A")
+	sh(t, dir, "commit", "-q", "-m", "B wip")
+	sh(t, dir, "push", "-q", "-u", "origin", "spec/B")
+	cleanup()
+
+	// 다른 요구사항이 병합돼 main이 앞서 나간다(PR #1 병합과 같은 상황).
+	os.WriteFile(filepath.Join(repo, "a-merged.md"), []byte("A 병합됨"), 0o644)
+	sh(t, repo, "add", "-A")
+	sh(t, repo, "commit", "-q", "-m", "A merged")
+	sh(t, repo, "push", "-q", "origin", "main")
+
+	dir2, existing, cleanup2, err := w.Checkout(ctx, "spec/B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup2()
+	if !existing {
+		t.Error("existing=false")
+	}
+	if b, err := os.ReadFile(filepath.Join(dir2, "a-merged.md")); err != nil || string(b) != "A 병합됨" {
+		t.Errorf("앞서 나간 base가 합쳐지지 않음: %v %q", err, b)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir2, "b.md")); err != nil || string(b) != "B 작업" {
+		t.Errorf("기존 작업이 사라짐: %v %q", err, b)
+	}
+}
+
+// 충돌하면 오류로 보고하고, 반쯤 병합된 worktree를 남기지 않는다.
+func TestCheckoutConflictingBaseFailsCleanly(t *testing.T) {
+	_, repo := setup(t)
+	ctx := context.Background()
+	w := &Worktrees{R: execx.OS{}, Repo: repo, Base: "main", Dir: t.TempDir()}
+
+	dir, _, cleanup, err := w.Checkout(ctx, "spec/C")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "catalog.json"), []byte(`{"from":"branch"}`), 0o644)
+	sh(t, dir, "add", "-A")
+	sh(t, dir, "commit", "-q", "-m", "branch edit")
+	sh(t, dir, "push", "-q", "-u", "origin", "spec/C")
+	cleanup()
+
+	os.WriteFile(filepath.Join(repo, "catalog.json"), []byte(`{"from":"main"}`), 0o644)
+	sh(t, repo, "add", "-A")
+	sh(t, repo, "commit", "-q", "-m", "main edit")
+	sh(t, repo, "push", "-q", "origin", "main")
+
+	if _, _, _, err := w.Checkout(ctx, "spec/C"); err == nil || !strings.Contains(err.Error(), "충돌") {
+		t.Fatalf("충돌을 오류로 보고해야 함: %v", err)
+	}
+	// worktree가 남아 있지 않으므로 같은 브랜치를 다시 체크아웃 시도해도 '이미 사용 중' 오류가 아니다.
+	if out := sh(t, repo, "worktree", "list"); strings.Contains(out, "spec_C") {
+		t.Errorf("실패한 worktree가 남음:\n%s", out)
+	}
+}

@@ -4,6 +4,7 @@ package gitws
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,6 +61,19 @@ func (w *Worktrees) Checkout(ctx context.Context, branch string) (dir string, ex
 		_, _ = w.R.Run(context.Background(), execx.Cmd{Dir: w.Repo, Name: "git", Args: []string{"worktree", "remove", "--force", dir}})
 		if ownsParent {
 			_ = os.RemoveAll(parent) // 우리가 만든 임시 상위 디렉터리만 정리한다
+		}
+	}
+
+	// 이어받는 브랜치는 만들어진 뒤 Base가 앞서 나갔을 수 있다(다른 요구사항 병합 등).
+	// 그대로 두면 세션이 최신 스펙을 못 읽고, 병합 게이트도 카탈로그 불일치로 거부한다.
+	if existing {
+		if res, mergeErr := w.R.Run(ctx, execx.Cmd{Dir: dir, Name: "git", Args: []string{"merge", "--no-edit", "origin/" + w.Base}}); mergeErr != nil || res.ExitCode != 0 {
+			_, _ = w.R.Run(context.Background(), execx.Cmd{Dir: dir, Name: "git", Args: []string{"merge", "--abort"}})
+			cleanup()
+			if mergeErr != nil {
+				return "", false, nil, mergeErr
+			}
+			return "", false, nil, fmt.Errorf("%s 에 origin/%s 를 병합하지 못했다(충돌): %s", branch, w.Base, strings.TrimSpace(res.Stdout+res.Stderr))
 		}
 	}
 	return dir, existing, cleanup, nil
