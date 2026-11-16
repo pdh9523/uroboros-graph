@@ -2,6 +2,7 @@
 //
 //	graph run spec-drive [-repo owner/name] [-root .]   스펙 저장소에서 spec-drive 한 사이클 실행
 //	graph catalog add -id ID -title T [-source f]...    요구사항 등록(upstream 노드 도입 전 수동 경로)
+//	graph catalog depends -id ID [-on DEP]...           선행 요구사항 교체(-on 생략 시 비움, 확정 전 상태만)
 //	graph catalog list                                  카탈로그 조회
 package main
 
@@ -47,6 +48,8 @@ func run(ctx context.Context, args []string) error {
 		return runSpecDrive(ctx, args[2:])
 	case "catalog add":
 		return catalogAdd(args[2:])
+	case "catalog depends":
+		return catalogDepends(args[2:])
 	case "catalog list":
 		return catalogList(args[2:])
 	}
@@ -175,6 +178,33 @@ func catalogAdd(args []string) error {
 		return err
 	}
 	fmt.Printf("등록: %s (%s) → %s\n", *id, *title, path)
+	return nil
+}
+
+func catalogDepends(args []string) error {
+	fs := flag.NewFlagSet("catalog depends", flag.ContinueOnError)
+	root := fs.String("root", ".", "스펙 저장소 경로")
+	id := fs.String("id", "", "요구사항 ID")
+	var on multi
+	fs.Var(&on, "on", "선행 요구사항 ID(반복 가능, 생략하면 선행을 비운다)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *id == "" {
+		return errors.New("-id 가 필요하다")
+	}
+	path := filepath.Join(*root, specdrive.CatalogFile)
+	c, err := core.Load(path)
+	if err != nil {
+		return err
+	}
+	if err := c.SetDependsOn(*id, on); err != nil {
+		return err
+	}
+	if err := c.Save(path); err != nil {
+		return err
+	}
+	fmt.Printf("%s 의 선행: %v → %s\n", *id, []string(on), path)
 	return nil
 }
 

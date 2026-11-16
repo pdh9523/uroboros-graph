@@ -100,3 +100,30 @@ func contains(nodes []Node, n Node) bool {
 	}
 	return false
 }
+
+// SetDependsOn은 요구사항의 선행 요구사항 목록을 교체한다(사람이 카탈로그를 정정하는 경로).
+//
+// 이미 확정된(confirmed·verified) 요구사항의 선행을 바꾸면 확정된 계약의 근거가 조용히 바뀌므로,
+// 아직 확정되지 않은 registered·reconfirm 상태에서만 허용한다. 존재하지 않는 선행, 자기 의존, 순환도 거부하고
+// 실패하면 카탈로그는 변경되지 않는다.
+func (c *Catalog) SetDependsOn(id string, deps []string) error {
+	r := c.find(id)
+	if r == nil {
+		return fmt.Errorf("요구사항 없음: %s", id)
+	}
+	if r.Status != Registered && r.Status != Reconfirm {
+		return fmt.Errorf("%w: %s 는 %s 상태라 선행을 바꿀 수 없다(재확정이 필요하면 먼저 강등)", ErrTransition, id, r.Status)
+	}
+	for _, d := range deps {
+		if d == id {
+			return fmt.Errorf("%s 는 자기 자신에 의존할 수 없다", id)
+		}
+	}
+	prev := r.DependsOn
+	r.DependsOn = append([]string{}, deps...)
+	if err := c.validate(); err != nil { // 미존재 선행·순환 검사
+		r.DependsOn = prev
+		return err
+	}
+	return nil
+}

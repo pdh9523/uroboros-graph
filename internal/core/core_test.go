@@ -197,3 +197,65 @@ func TestHashContent(t *testing.T) {
 		t.Error("해시가 결정적이지 않거나 충돌")
 	}
 }
+
+func TestSetDependsOn(t *testing.T) {
+	c := newCat(t, Requirement{ID: "A"}, Requirement{ID: "B"}, Requirement{ID: "C", DependsOn: []string{"A"}})
+
+	if err := c.SetDependsOn("B", []string{"A"}); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := c.Get("B"); len(r.DependsOn) != 1 || r.DependsOn[0] != "A" {
+		t.Errorf("선행이 반영되지 않음: %+v", r)
+	}
+	// 선행이 생기면 선행이 확정되기 전에는 B를 확정할 수 없다(기존 게이트와 연결).
+	if err := c.Transition("B", Confirmed, SpecDrive, Human); !errors.Is(err, ErrTransition) {
+		t.Errorf("선행 미확정인데 확정됨: %v", err)
+	}
+	// 교체·비우기
+	if err := c.SetDependsOn("C", nil); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := c.Get("C"); len(r.DependsOn) != 0 {
+		t.Errorf("비우기 실패: %+v", r)
+	}
+}
+
+func TestSetDependsOnRejectsInvalidAndLeavesCatalogUnchanged(t *testing.T) {
+	c := newCat(t, Requirement{ID: "A"}, Requirement{ID: "B", DependsOn: []string{"A"}})
+	before, _ := c.Marshal()
+
+	cases := map[string]struct {
+		id   string
+		deps []string
+	}{
+		"자기 의존":     {"A", []string{"A"}},
+		"미존재 선행":    {"A", []string{"없음"}},
+		"순환(A→B→A)": {"A", []string{"B"}},
+		"미존재 요구사항":  {"Z", []string{"A"}},
+	}
+	for name, tc := range cases {
+		if err := c.SetDependsOn(tc.id, tc.deps); err == nil {
+			t.Errorf("%s: 거부돼야 함", name)
+		}
+	}
+	if after, _ := c.Marshal(); string(after) != string(before) {
+		t.Errorf("실패한 수정이 카탈로그를 바꿈:\n%s\n---\n%s", before, after)
+	}
+}
+
+func TestSetDependsOnOnlyBeforeConfirmation(t *testing.T) {
+	c := newCat(t, Requirement{ID: "A"}, Requirement{ID: "B"})
+	if err := c.Transition("B", Confirmed, SpecDrive, Human); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetDependsOn("B", []string{"A"}); !errors.Is(err, ErrTransition) {
+		t.Errorf("확정된 요구사항의 선행을 조용히 바꿀 수 없어야 함: %v", err)
+	}
+	// 강등 후에는 가능하다.
+	if err := c.Transition("B", Reconfirm, SpecDrive, Human); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetDependsOn("B", []string{"A"}); err != nil {
+		t.Errorf("재확정 필요 상태에서는 가능해야 함: %v", err)
+	}
+}

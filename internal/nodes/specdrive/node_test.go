@@ -315,6 +315,48 @@ func TestAnsweredQuestionsAreFedToSession(t *testing.T) {
 	}
 }
 
+func TestAnswersFromOtherRequirementsAreFedAsReference(t *testing.T) {
+	e := newEnv(t, core.Requirement{ID: "B", Title: "로그아웃"})
+	e.hub.closed = []github.Issue{
+		{Number: 3, Title: "[질문] A: 스택?", Body: "배경", State: "CLOSED", Labels: []string{github.LabelQuestion, "req:A"}},
+		{Number: 4, Title: "[질문] A: 답 없이 닫힘", State: "CLOSED", Labels: []string{github.LabelQuestion, "req:A"}},
+		{Number: 5, Title: "[질문] B: 토큰?", State: "CLOSED", Labels: []string{github.LabelQuestion, "req:B"}},
+	}
+	e.hub.issueCmts[3] = []string{"Go + gin 으로 한다"}
+	e.hub.issueCmts[5] = []string{"리프레시 토큰으로 식별"}
+	e.ai.handler = func(s ai.Session) ai.Result { writeFiles(t, s.Dir, "B"); return completed("") }
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	p := e.ai.sessions[0].Prompt
+	if !strings.Contains(p, "Go + gin 으로 한다") || !strings.Contains(p, "다른 요구사항에서 사람이 이미 답한 질문") {
+		t.Error("다른 요구사항의 답변이 참고로 전달되지 않음(같은 질문이 반복된다)")
+	}
+	if !strings.Contains(p, "리프레시 토큰으로 식별") {
+		t.Error("자기 요구사항의 답변이 빠짐")
+	}
+	if strings.Contains(p, "답 없이 닫힘") {
+		t.Error("답 없이 닫힌 질문은 결정이 아니므로 전달하면 안 됨")
+	}
+}
+
+func TestOtherRequirementAnswersAreBounded(t *testing.T) {
+	e := newEnv(t, core.Requirement{ID: "B"})
+	for i := 1; i <= 30; i++ {
+		e.hub.closed = append(e.hub.closed, github.Issue{Number: i, Title: fmt.Sprintf("Q%d", i), State: "CLOSED",
+			Labels: []string{github.LabelQuestion, "req:A"}})
+		e.hub.issueCmts[i] = []string{fmt.Sprintf("답%d", i)}
+	}
+	e.ai.handler = func(s ai.Session) ai.Result { writeFiles(t, s.Dir, "B"); return completed("") }
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	p := e.ai.sessions[0].Prompt
+	if !strings.Contains(p, "답30") || strings.Contains(p, "답10\n") {
+		t.Error("다른 요구사항 답변은 최근 것만(상한 20) 전달해야 함")
+	}
+}
+
 func TestConcurrencyCapCountsOpenSpecPRs(t *testing.T) {
 	e := newEnv(t, core.Requirement{ID: "A"}, core.Requirement{ID: "B"})
 	e.node.Cfg.MaxConcurrent = 1

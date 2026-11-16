@@ -7,22 +7,50 @@ import (
 	"github.com/pdh9523/uroboros-graph/internal/core"
 )
 
-// QA는 사람이 이미 답한 질문(해결된 질문 이슈)이다. 세션은 매번 새로 뜨므로 프롬프트로 다시 준다.
+// QA는 사람이 이미 답한(닫힌) 질문 이슈다. 세션은 매번 새로 뜨므로 프롬프트로 다시 준다.
 type QA struct {
+	// Req는 질문이 속한 요구사항 ID다. 비어 있거나 현재 요구사항과 같으면 '이 요구사항의 답변'이다.
+	Req      string
 	Question string
 	Answers  []string
 }
 
-func renderQA(qas []QA) string {
-	if len(qas) == 0 {
-		return "(없음)"
-	}
+func renderQAList(qas []QA, tagReq bool) string {
 	var b strings.Builder
 	for _, qa := range qas {
-		fmt.Fprintf(&b, "- 질문: %s\n", strings.TrimSpace(qa.Question))
+		if tagReq {
+			fmt.Fprintf(&b, "- [%s] 질문: %s\n", qa.Req, strings.TrimSpace(qa.Question))
+		} else {
+			fmt.Fprintf(&b, "- 질문: %s\n", strings.TrimSpace(qa.Question))
+		}
 		for _, a := range qa.Answers {
 			fmt.Fprintf(&b, "  - 답변: %s\n", strings.TrimSpace(a))
 		}
+	}
+	return b.String()
+}
+
+// renderAnswers는 이 요구사항에서 답한 질문과, 다른 요구사항에서 사람이 이미 답한 질문(참고)을 나눠 보여 준다.
+// 다른 요구사항의 답변이 병합 전이라 CONVENTIONS.md에 아직 없어도 프로젝트 전반의 결정을 재사용할 수 있게 한다.
+func renderAnswers(r core.Requirement, qas []QA) string {
+	var own, others []QA
+	for _, qa := range qas {
+		if qa.Req == "" || qa.Req == r.ID {
+			own = append(own, qa)
+		} else {
+			others = append(others, qa)
+		}
+	}
+	var b strings.Builder
+	if len(own) == 0 {
+		b.WriteString("(없음)\n")
+	} else {
+		b.WriteString(renderQAList(own, false))
+	}
+	if len(others) > 0 {
+		b.WriteString("\n### 다른 요구사항에서 사람이 이미 답한 질문(참고)\n")
+		b.WriteString("프로젝트 전반에 적용되는 결정(스택, 테스트 방식, 오류 형식, 정책 등)은 따르고 같은 주제를 다시 묻지 않는다. 이 요구사항과 무관한 답변은 무시한다.\n")
+		b.WriteString(renderQAList(others, true))
 	}
 	return b.String()
 }
@@ -87,7 +115,7 @@ func WritePrompt(r core.Requirement, qas []QA) string {
 
 %s
 
-%s`, renderReq(r), renderQA(qas), ConventionsFile, ContractFile(r.ID), AcceptanceFile(r.ID), E2EDir(r.ID), decisionKinds, rules)
+%s`, renderReq(r), renderAnswers(r, qas), ConventionsFile, ContractFile(r.ID), AcceptanceFile(r.ID), E2EDir(r.ID), decisionKinds, rules)
 }
 
 // ReworkPrompt는 리뷰의 차단 지적을 반영해 같은 PR 브랜치에서 이어서 수정하는 세션의 프롬프트다.
@@ -110,7 +138,7 @@ func ReworkPrompt(r core.Requirement, qas []QA, blockers []Finding) string {
 
 %s
 
-%s`, renderReq(r), renderQA(qas), fb.String(), decisionKinds, rules)
+%s`, renderReq(r), renderAnswers(r, qas), fb.String(), decisionKinds, rules)
 }
 
 // ContinuePrompt는 턴 한도 등으로 중단돼 작성이 끝나지 않은 브랜치를 이어서 완성하는 세션의 프롬프트다.
@@ -154,5 +182,5 @@ func ReviewPrompt(r core.Requirement, qas []QA) string {
 마지막에 반드시 아래 형식의 json 블록 하나를 쓴다. 문제가 없으면 findings는 빈 배열이다. severity는 "blocker" 또는 "note"다.
 `+"```json"+`
 {"findings":[{"where":"파일 경로","issue":"무엇이 왜 문제인지","severity":"blocker"}]}
-`+"```", ConventionsFile, renderReq(r), renderQA(qas), decisionKinds, ConventionsFile)
+`+"```", ConventionsFile, renderReq(r), renderAnswers(r, qas), decisionKinds, ConventionsFile)
 }

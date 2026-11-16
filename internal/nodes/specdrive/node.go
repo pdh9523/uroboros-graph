@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -358,24 +359,60 @@ func (n *Node) askHuman(ctx context.Context, r core.Requirement, prNum int, ques
 	return n.Hub.CommentPR(ctx, prNum, "사람의 판단이 필요해 질문 이슈를 올렸습니다: "+url+"\n답변(이슈 닫기) 전까지 이 PR은 멈춥니다.")
 }
 
-// answered는 이 요구사항에 대해 사람이 이미 답한(닫힌) 질문들이다.
+const (
+	// 다른 요구사항의 답변은 프롬프트가 불어나지 않게 최근 것만, 각 항목을 잘라서 준다.
+	maxOtherQA    = 20
+	maxQARunes    = 1500
+	maxOwnQARunes = 6000
+)
+
+func clip(s string, max int) string {
+	if r := []rune(s); len(r) > max {
+		return string(r[:max]) + "…"
+	}
+	return s
+}
+
+// answered는 사람이 이미 답한(닫힌) 질문들이다. 이 요구사항의 것은 전부, 다른 요구사항의 것은 참고로 최근 일부만 준다.
+// 다른 요구사항의 답변에는 프로젝트 전반의 결정(스택, 테스트 방식 등)이 들어 있어, CONVENTIONS.md가 병합되기 전에도
+// 같은 질문이 반복되지 않게 한다.
 func (n *Node) answered(ctx context.Context, id string) ([]QA, error) {
 	closed, err := n.Hub.ListIssues(ctx, "closed", github.LabelQuestion)
 	if err != nil {
 		return nil, err
 	}
-	var qas []QA
+	sort.Slice(closed, func(i, j int) bool { return closed[i].Number < closed[j].Number })
+	var own, others []QA
 	for _, is := range closed {
-		if github.ReqIDFromLabels(is.Labels) != id {
+		req := github.ReqIDFromLabels(is.Labels)
+		if req == "" {
 			continue
 		}
 		cs, err := n.Hub.IssueComments(ctx, is.Number)
 		if err != nil {
 			return nil, err
 		}
-		qas = append(qas, QA{Question: is.Title + "\n" + is.Body, Answers: cs})
+		if len(cs) == 0 {
+			continue // 답 없이 닫힌 질문은 결정이 아니다
+		}
+		limit := maxQARunes
+		if req == id {
+			limit = maxOwnQARunes
+		}
+		qa := QA{Req: req, Question: clip(is.Title+"\n"+is.Body, limit)}
+		for _, c := range cs {
+			qa.Answers = append(qa.Answers, clip(c, limit))
+		}
+		if req == id {
+			own = append(own, qa)
+		} else {
+			others = append(others, qa)
+		}
 	}
-	return qas, nil
+	if len(others) > maxOtherQA {
+		others = others[len(others)-maxOtherQA:]
+	}
+	return append(own, others...), nil
 }
 
 func (n *Node) draftSpec(dir string, r core.Requirement) ai.DraftSpec {
@@ -415,13 +452,19 @@ func hasLabel(labels []string, want string) bool {
 const maxTitleRunes = 80
 
 // QuestionTitle은 세션이 쓴 질문 첫 줄을 이슈 제목으로 다듬는다.
-// 세션이 스스로 붙인 "[질문] ID:" 접두를 지우고(발행 시 코드가 다시 붙인다) 너무 길면 자른다.
+// 세션이 스스로 붙인 "[질문]", "ID:", "ID 제목" 형태의 접두를 지우고(발행 시 코드가 "[질문] ID:"를 붙인다)
+// 너무 길면 자른다.
 func QuestionTitle(id, line string) string {
 	t := strings.TrimSpace(strings.TrimLeft(line, "# "))
 	for {
 		before := t
 		t = strings.TrimSpace(strings.TrimPrefix(t, "[질문]"))
-		t = strings.TrimSpace(strings.TrimPrefix(t, id+":"))
+		if rest, ok := strings.CutPrefix(t, id); ok && rest != "" {
+			// ID 바로 뒤가 구분자(":", 공백, 대시류)일 때만 접두로 본다. "LOGIN-10" 같은 다른 ID는 건드리지 않는다.
+			if c := rest[0]; c == ':' || c == ' ' || c == '-' && len(rest) > 1 && rest[1] == ' ' {
+				t = strings.TrimSpace(strings.TrimLeft(rest, ": -"))
+			}
+		}
 		if t == before {
 			break
 		}

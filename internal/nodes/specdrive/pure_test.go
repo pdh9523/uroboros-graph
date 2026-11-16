@@ -261,6 +261,10 @@ func TestQuestionTitle(t *testing.T) {
 		{"[질문] LOGIN-1: 계정 준비는?", "계정 준비는?"},
 		{"## [질문] LOGIN-1: [질문] LOGIN-1: 중복", "중복"},
 		{"LOGIN-1: 접두만", "접두만"},
+		{"LOGIN-1 로그아웃: 인증 방식", "로그아웃: 인증 방식"}, // 세션이 ID를 공백으로 붙인 실제 사례
+		{"[질문] LOGIN-1 계정 준비는?", "계정 준비는?"},
+		{"LOGIN-10 다른 요구사항 이야기", "LOGIN-10 다른 요구사항 이야기"}, // 다른 ID는 접두로 보지 않는다
+		{"LOGIN-1", "LOGIN-1"}, // ID만 있으면 비우지 않는다
 	}
 	for _, c := range cases {
 		if got := QuestionTitle("LOGIN-1", c.in); got != c.want {
@@ -269,5 +273,31 @@ func TestQuestionTitle(t *testing.T) {
 	}
 	if got := QuestionTitle("A", long); len([]rune(got)) != 80 || !strings.HasSuffix(got, "…") {
 		t.Errorf("긴 제목을 80자로 줄여야 함: %d자", len([]rune(got)))
+	}
+}
+
+func TestRenderAnswersSeparatesOwnAndOthers(t *testing.T) {
+	r := core.Requirement{ID: "B"}
+	out := renderAnswers(r, []QA{
+		{Req: "B", Question: "내 질문", Answers: []string{"내 답"}},
+		{Req: "A", Question: "스택은?", Answers: []string{"Go + gin"}},
+	})
+	ownIdx, othersIdx := strings.Index(out, "내 답"), strings.Index(out, "다른 요구사항에서 사람이 이미 답한 질문")
+	if ownIdx < 0 || othersIdx < 0 || ownIdx > othersIdx {
+		t.Fatalf("자기 답변이 먼저, 다른 요구사항 답변은 참고 절에 있어야 함:\n%s", out)
+	}
+	if !strings.Contains(out[othersIdx:], "[A] 질문: 스택은?") || !strings.Contains(out[othersIdx:], "Go + gin") {
+		t.Errorf("다른 요구사항 답변에 출처(ID)가 표시돼야 함:\n%s", out)
+	}
+	if strings.Contains(out[:othersIdx], "Go + gin") {
+		t.Error("다른 요구사항 답변이 자기 답변 절에 섞임")
+	}
+	// 다른 요구사항 답변만 있으면 자기 절은 '(없음)'.
+	if o := renderAnswers(r, []QA{{Req: "A", Question: "q", Answers: []string{"a"}}}); !strings.HasPrefix(o, "(없음)") {
+		t.Errorf("자기 답변이 없으면 (없음):\n%s", o)
+	}
+	// 다른 요구사항 답변이 없으면 참고 절 자체가 없다.
+	if o := renderAnswers(r, nil); strings.Contains(o, "다른 요구사항") {
+		t.Errorf("참고 절이 불필요하게 생김:\n%s", o)
 	}
 }
