@@ -159,11 +159,22 @@ func TestPromptsCarryContext(t *testing.T) {
 			t.Errorf("작성 프롬프트에 %q 없음", frag)
 		}
 	}
+	for _, frag := range []string{"[AI 해석", "BASE_URL", "import하거나 호출하지 않는다"} {
+		if !strings.Contains(w, frag) {
+			t.Errorf("작성 프롬프트에 %q 규칙이 없음", frag)
+		}
+	}
 	rw := ReworkPrompt(r, nil, []Finding{{Where: "contract.md", Issue: "오류 코드 누락"}})
 	if !strings.Contains(rw, "오류 코드 누락") {
 		t.Error("재작업 프롬프트에 지적이 없음")
 	}
-	if rv := ReviewPrompt(r, qas); !strings.Contains(rv, "수정하지 않는다") || !strings.Contains(rv, "```json") {
+	rv := ReviewPrompt(r, qas)
+	if !strings.Contains(rv, "수정하지 않는다") || !strings.Contains(rv, "```json") {
 		t.Error("리뷰 프롬프트가 읽기 전용/출력 형식을 명시하지 않음")
+	}
+	for _, frag := range []string{"구현 코드", "[AI 해석"} {
+		if !strings.Contains(rv, frag) {
+			t.Errorf("리뷰 프롬프트에 %q 점검이 없음", frag)
+		}
 	}
 }

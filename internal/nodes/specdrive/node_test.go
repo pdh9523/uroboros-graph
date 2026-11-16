@@ -25,6 +25,7 @@ type fakeHub struct {
 	commented     map[int][]string
 	labeled       map[int][]string
 	ready         []int
+	removed       map[int][]string
 }
 type createdIssue struct {
 	Title, Body string
@@ -32,7 +33,7 @@ type createdIssue struct {
 }
 
 func newHub() *fakeHub {
-	return &fakeHub{prComments: map[int][]string{}, issueCmts: map[int][]string{}, commented: map[int][]string{}, labeled: map[int][]string{}}
+	return &fakeHub{prComments: map[int][]string{}, issueCmts: map[int][]string{}, commented: map[int][]string{}, labeled: map[int][]string{}, removed: map[int][]string{}}
 }
 
 func (h *fakeHub) ListIssues(_ context.Context, state string, labels ...string) ([]github.Issue, error) {
@@ -72,7 +73,10 @@ func (h *fakeHub) AddPRLabel(_ context.Context, n int, l string) error {
 	h.labeled[n] = append(h.labeled[n], l)
 	return nil
 }
-func (h *fakeHub) RemovePRLabel(context.Context, int, string) error       { return nil }
+func (h *fakeHub) RemovePRLabel(_ context.Context, n int, l string) error {
+	h.removed[n] = append(h.removed[n], l)
+	return nil
+}
 func (h *fakeHub) EnsureLabel(context.Context, string, string) error      { return nil }
 func (h *fakeHub) FindOpenPR(context.Context, string) (*github.PR, error) { return nil, nil }
 func (h *fakeHub) CreateDraftPR(context.Context, string, string, string, string) (string, error) {
@@ -362,6 +366,23 @@ func TestReviewFindingsLabelNeedsRework(t *testing.T) {
 	}
 	if rec, _ := LastReview(e.hub.commented[7]); len(rec.Findings) != 1 {
 		t.Errorf("지적이 마커에 기록되지 않음: %+v", rec)
+	}
+}
+
+func TestFindingsRevokeEarlierGatePassed(t *testing.T) {
+	e := newEnv(t, core.Requirement{ID: "A"})
+	pr := e.pr("A", "s2")
+	pr.Labels = []string{LabelGatePassed} // 이전 커밋에서는 통과했던 PR
+	e.hub.prs = []github.PR{pr}
+	e.confirmedBranch("A", true)
+	e.ai.handler = func(ai.Session) ai.Result {
+		return completed("```json\n{\"findings\":[{\"where\":\"a\",\"issue\":\"b\"}]}\n```")
+	}
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	if !contains(e.hub.removed[7], LabelGatePassed) || !contains(e.hub.labeled[7], LabelNeedsRework) {
+		t.Errorf("지적이 생기면 gate-passed를 거두고 needs-rework를 붙여야 함: removed=%v added=%v", e.hub.removed[7], e.hub.labeled[7])
 	}
 }
 

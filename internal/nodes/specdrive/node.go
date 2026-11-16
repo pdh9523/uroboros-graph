@@ -332,6 +332,8 @@ func (n *Node) review(ctx context.Context, base, head *core.Catalog, dir string,
 		return err
 	}
 	if len(findings) > 0 {
+		// 이전 리뷰에서 통과했더라도 새 지적이 생겼으면 병합 가능 표시를 거둔다.
+		_ = n.Hub.RemovePRLabel(ctx, pr.Number, LabelGatePassed) // 라벨이 없을 수도 있다
 		return n.Hub.AddPRLabel(ctx, pr.Number, LabelNeedsRework)
 	}
 	if err := n.Hub.MarkReady(ctx, pr.Number); err != nil {
