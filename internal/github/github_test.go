@@ -15,20 +15,25 @@ func fakeGH(out string) (*Client, *execx.Fake) {
 }
 
 func TestListIssuesParsesAndPassesFilters(t *testing.T) {
-	c, f := fakeGH(`[{"number":7,"title":"Q","body":"b","state":"OPEN","url":"u","labels":[{"name":"question"},{"name":"req:LOGIN-1"}]}]`)
+	c, f := fakeGH(`[
+	 {"number":7,"title":"Q","body":"b","state":"OPEN","url":"u","labels":[{"name":"question"},{"name":"req:LOGIN-1"}]},
+	 {"number":8,"title":"bug","body":"","state":"OPEN","url":"u8","labels":[{"name":"bug"}]}]`)
 	got, err := c.ListIssues(context.Background(), "open", "question")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []Issue{{7, "Q", "b", "OPEN", "u", []string{"question", "req:LOGIN-1"}}}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %+v", got)
+		t.Errorf("라벨은 클라이언트에서 걸러야 한다: got %+v", got)
 	}
 	line := f.Lines()[0]
-	for _, frag := range []string{"issue list", "--state open", "--label question", "-R o/spec"} {
+	for _, frag := range []string{"issue list", "--state open", "-R o/spec"} {
 		if !strings.Contains(line, frag) {
 			t.Errorf("호출에 %q 없음: %s", frag, line)
 		}
+	}
+	if strings.Contains(line, "--label") {
+		t.Errorf("--label은 검색 인덱스 지연이 있어 쓰면 안 된다: %s", line)
 	}
 }
 

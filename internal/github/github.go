@@ -56,11 +56,9 @@ func names(ls []ghLabel) []string {
 
 // ListIssues는 상태와 라벨(모두 만족)로 이슈를 조회한다. state: open|closed|all
 func (c *Client) ListIssues(ctx context.Context, state string, labels ...string) ([]Issue, error) {
-	args := []string{"issue", "list", "--state", state, "--limit", "500", "--json", "number,title,body,state,url,labels"}
-	for _, l := range labels {
-		args = append(args, "--label", l)
-	}
-	out, err := c.gh(ctx, args...)
+	// 주의: gh의 --label 필터는 검색 인덱스를 써서 생성 후 수 초간 결과에 안 나온다(실측 4~6초).
+	// 착수 차단 판단이 이 조회에 달려 있으므로 전부 가져와 클라이언트에서 거른다.
+	out, err := c.gh(ctx, "issue", "list", "--state", state, "--limit", "500", "--json", "number,title,body,state,url,labels")
 	if err != nil {
 		return nil, err
 	}
@@ -75,11 +73,23 @@ func (c *Client) ListIssues(ctx context.Context, state string, labels ...string)
 	if err := json.Unmarshal([]byte(out), &raw); err != nil {
 		return nil, fmt.Errorf("이슈 목록 파싱: %w", err)
 	}
-	res := make([]Issue, len(raw))
-	for i, r := range raw {
-		res[i] = Issue{r.Number, r.Title, r.Body, r.State, r.URL, names(r.Labels)}
+	res := make([]Issue, 0, len(raw))
+	for _, r := range raw {
+		is := Issue{r.Number, r.Title, r.Body, r.State, r.URL, names(r.Labels)}
+		if hasAll(is.Labels, labels) {
+			res = append(res, is)
+		}
 	}
 	return res, nil
+}
+
+func hasAll(have, want []string) bool {
+	for _, w := range want {
+		if !hasLabel(have, w) {
+			return false
+		}
+	}
+	return true
 }
 
 // CreateIssue는 이슈를 만들고 URL을 돌려준다.
@@ -121,6 +131,33 @@ func (c *Client) IssueComments(ctx context.Context, number int) ([]string, error
 func (c *Client) AddIssueLabel(ctx context.Context, number int, label string) error {
 	_, err := c.gh(ctx, "issue", "edit", strconv.Itoa(number), "--add-label", label)
 	return err
+}
+
+// EnsureLabel은 라벨이 없으면 만들고, 있으면 색·설명을 갱신한다(멱등).
+func (c *Client) EnsureLabel(ctx context.Context, name, description string) error {
+	_, err := c.gh(ctx, "label", "create", name, "--description", description, "--force")
+	return err
+}
+
+func (c *Client) CloseIssue(ctx context.Context, number int) error {
+	_, err := c.gh(ctx, "issue", "close", strconv.Itoa(number))
+	return err
+}
+
+// ClosePR은 PR을 닫고 원격 브랜치를 삭제한다.
+func (c *Client) ClosePR(ctx context.Context, number int) error {
+	_, err := c.gh(ctx, "pr", "close", strconv.Itoa(number), "--delete-branch")
+	return err
+}
+
+// NumberFromURL은 이슈/PR URL 끝의 번호를 뽑는다.
+func NumberFromURL(url string) (int, error) {
+	i := strings.LastIndex(url, "/")
+	n, err := strconv.Atoi(url[i+1:])
+	if err != nil {
+		return 0, fmt.Errorf("URL에서 번호를 읽지 못함: %q", url)
+	}
+	return n, nil
 }
 
 // ListPRs는 PR을 조회한다. state: open|closed|merged|all
