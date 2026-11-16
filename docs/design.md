@@ -35,6 +35,6 @@
 
 ## 구현 순서
 1. ✅ core (카탈로그, 전이 게이트, 선별, 해시 변경 감지)
-2. github 어댑터 (이슈/PR/라벨), ai 세션 러너(턴 한도, draft PR 복구)
+2. ✅ github 어댑터(gh CLI, 라벨·브랜치·마커 규약), ai 세션 러너(`claude -p` 턴 한도·비용 수집·타임아웃), draft PR 동기화(시작/중단 복구, 멱등), 연속 중단 10회 `need-human` 판정
 3. spec-drive → dev → verify → upstream → audit
 4. 워크플로우 템플릿, CLI(`graph init/status/run`), 대시보드
