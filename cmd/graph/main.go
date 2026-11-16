@@ -1,0 +1,194 @@
+// graph는 자율 그래프 주도 개발의 실행 진입점이다.
+//
+//	graph run spec-drive [-repo owner/name] [-root .]   스펙 저장소에서 spec-drive 한 사이클 실행
+//	graph catalog add -id ID -title T [-source f]...    요구사항 등록(upstream 노드 도입 전 수동 경로)
+//	graph catalog list                                  카탈로그 조회
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/pdh9523/uroboros-graph/internal/ai"
+	"github.com/pdh9523/uroboros-graph/internal/core"
+	"github.com/pdh9523/uroboros-graph/internal/execx"
+	"github.com/pdh9523/uroboros-graph/internal/github"
+	"github.com/pdh9523/uroboros-graph/internal/gitws"
+	"github.com/pdh9523/uroboros-graph/internal/nodes/specdrive"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "오류:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() error {
+	return errors.New("사용법: graph run spec-drive | graph catalog add|list  (-h 로 옵션 확인)")
+}
+
+func run(ctx context.Context, args []string) error {
+	if len(args) < 2 {
+		return usage()
+	}
+	switch args[0] + " " + args[1] {
+	case "run spec-drive":
+		return runSpecDrive(ctx, args[2:])
+	case "catalog add":
+		return catalogAdd(args[2:])
+	case "catalog list":
+		return catalogList(args[2:])
+	}
+	return usage()
+}
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+func runSpecDrive(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("run spec-drive", flag.ContinueOnError)
+	root := fs.String("root", ".", "스펙 저장소 클론 경로(병합 대상 브랜치 상태여야 한다)")
+	repo := fs.String("repo", "", "owner/name (비우면 root의 원격에서 추정)")
+	base := fs.String("base", "main", "병합 대상 브랜치")
+	maxConc := fs.Int("max-concurrent", 3, "동시에 열려 있을 수 있는 spec PR 수")
+	maxTurns := fs.Int("max-turns", 100, "작성·재작업 세션 턴 한도")
+	reviewTurns := fs.Int("review-max-turns", 30, "리뷰 세션 턴 한도")
+	timeout := fs.Duration("session-timeout", 45*time.Minute, "세션 최대 실행 시간")
+	model := fs.String("model", "", "세션 모델(비우면 기본값)")
+	var pluginDirs multi
+	fs.Var(&pluginDirs, "plugin-dir", "세션에 로드할 플러그인 경로(반복 가능)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	absRoot, err := filepath.Abs(*root)
+	if err != nil {
+		return err
+	}
+	r := execx.OS{}
+	if *repo == "" {
+		out, err := execx.Ok(r.Run(ctx, execx.Cmd{Dir: absRoot, Name: "gh", Args: []string{"repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"}}))
+		if err != nil {
+			return fmt.Errorf("저장소를 추정하지 못했다(-repo로 지정): %w", err)
+		}
+		*repo = strings.TrimSpace(out.Stdout)
+	}
+	if err := syncRoot(ctx, r, absRoot, *base); err != nil {
+		return err
+	}
+
+	gh := &github.Client{R: r, Repo: *repo}
+	node := &specdrive.Node{
+		Cfg: specdrive.Config{
+			Root: absRoot, Base: *base, MaxConcurrent: *maxConc, MaxTurns: *maxTurns, ReviewMaxTurns: *reviewTurns,
+			SessionTimeout: *timeout, Model: *model, PluginDirs: pluginDirs,
+		},
+		Hub:   gh,
+		AI:    &ai.Runner{R: r},
+		WS:    &gitws.Worktrees{R: r, Repo: absRoot, Base: *base},
+		Draft: &ai.DraftSyncer{R: r, PRs: gh},
+	}
+
+	fmt.Printf("spec-drive 시작: %s (root=%s)\n", *repo, absRoot)
+	rep, err := node.Run(ctx)
+	for _, a := range rep.Actions {
+		fmt.Println(" •", a)
+	}
+	if len(rep.Actions) == 0 {
+		fmt.Println(" • 할 일 없음")
+	}
+	return err
+}
+
+// syncRoot는 root가 원격 base의 최신 상태인지 확인한다. 카탈로그의 기준은 병합된 base여야 한다.
+func syncRoot(ctx context.Context, r execx.Runner, root, base string) error {
+	git := func(args ...string) (string, error) {
+		res, err := execx.Ok(r.Run(ctx, execx.Cmd{Dir: root, Name: "git", Args: args}))
+		return strings.TrimSpace(res.Stdout), err
+	}
+	if _, err := git("fetch", "--quiet", "origin"); err != nil {
+		return err
+	}
+	branch, err := git("rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return err
+	}
+	if branch != base {
+		return fmt.Errorf("root가 %s 브랜치가 아니라 %s 이다", base, branch)
+	}
+	if st, _ := git("status", "--porcelain"); st != "" {
+		return errors.New("root에 커밋되지 않은 변경이 있다")
+	}
+	if behind, err := git("rev-list", "--count", "HEAD..origin/"+base); err != nil {
+		return err
+	} else if behind != "0" {
+		if _, err := git("merge", "--ff-only", "origin/"+base); err != nil {
+			return fmt.Errorf("origin/%s 로 빨리감기하지 못했다: %w", base, err)
+		}
+	}
+	if ahead, _ := git("rev-list", "--count", "origin/"+base+"..HEAD"); ahead != "0" {
+		return fmt.Errorf("root에 아직 push되지 않은 커밋이 %s개 있다 — 카탈로그는 병합된 %s 기준이어야 한다", ahead, base)
+	}
+	return nil
+}
+
+func catalogAdd(args []string) error {
+	fs := flag.NewFlagSet("catalog add", flag.ContinueOnError)
+	root := fs.String("root", ".", "스펙 저장소 경로")
+	id := fs.String("id", "", "요구사항 ID")
+	title := fs.String("title", "", "제목")
+	prio := fs.Int("priority", 100, "우선순위(작을수록 먼저)")
+	var sources, deps multi
+	fs.Var(&sources, "source", "근거 기획서 경로(반복 가능)")
+	fs.Var(&deps, "depends", "선행 요구사항 ID(반복 가능)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *id == "" || *title == "" {
+		return errors.New("-id 와 -title 이 필요하다")
+	}
+	path := filepath.Join(*root, specdrive.CatalogFile)
+	c, err := core.Load(path)
+	if errors.Is(err, os.ErrNotExist) {
+		c = core.NewCatalog()
+	} else if err != nil {
+		return err
+	}
+	// 사람이 직접 등록하는 경로이므로 승인 주체는 사람이다.
+	if err := c.Register(core.Requirement{ID: *id, Title: *title, Priority: *prio, DependsOn: deps, Sources: sources}, core.Upstream, core.Human); err != nil {
+		return err
+	}
+	if err := c.Save(path); err != nil {
+		return err
+	}
+	fmt.Printf("등록: %s (%s) → %s\n", *id, *title, path)
+	return nil
+}
+
+func catalogList(args []string) error {
+	fs := flag.NewFlagSet("catalog list", flag.ContinueOnError)
+	root := fs.String("root", ".", "스펙 저장소 경로")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	c, err := core.Load(filepath.Join(*root, specdrive.CatalogFile))
+	if err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(c.Requirements, "", "  ")
+	fmt.Println(string(b))
+	return nil
+}

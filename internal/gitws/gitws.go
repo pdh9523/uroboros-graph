@@ -37,8 +37,9 @@ func (w *Worktrees) Checkout(ctx context.Context, branch string) (dir string, ex
 	}
 	existing = res.ExitCode == 0
 
-	parent := w.Dir
+	parent, ownsParent := w.Dir, false
 	if parent == "" {
+		ownsParent = true
 		if parent, err = os.MkdirTemp("", "uroboros-wt-"); err != nil {
 			return "", false, nil, err
 		}
@@ -57,6 +58,9 @@ func (w *Worktrees) Checkout(ctx context.Context, branch string) (dir string, ex
 	}
 	cleanup = func() {
 		_, _ = w.R.Run(context.Background(), execx.Cmd{Dir: w.Repo, Name: "git", Args: []string{"worktree", "remove", "--force", dir}})
+		if ownsParent {
+			_ = os.RemoveAll(parent) // 우리가 만든 임시 상위 디렉터리만 정리한다
+		}
 	}
 	return dir, existing, cleanup, nil
 }
