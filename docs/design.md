@@ -36,5 +36,21 @@
 ## 구현 순서
 1. ✅ core (카탈로그, 전이 게이트, 선별, 해시 변경 감지)
 2. ✅ github 어댑터(gh CLI, 라벨·브랜치·마커 규약), ai 세션 러너(`claude -p` 턴 한도·비용 수집·타임아웃), draft PR 동기화(시작/중단 복구, 멱등), 연속 중단 10회 `need-human` 판정
-3. spec-drive → dev → verify → upstream → audit
+3. ✅ spec-drive (`internal/nodes/specdrive`, 아래 참고) → dev → verify → upstream → audit
 4. 워크플로우 템플릿, CLI(`graph init/status/run`), 대시보드
+
+## spec-drive 구현 메모
+**스펙 저장소 레이아웃:** `catalog.json`, `specs/<ID>/{contract.md, acceptance.md, e2e/}`. 요구사항 하나의 확정 = PR 하나(브랜치 `spec/<ID>`), 병합이 곧 사람의 승인.
+
+**한 사이클**
+1. 열린 `spec/*` PR을 먼저 진행: 질문 이슈가 열려 있으면 대기 → 연속 중단/지적 반복이면 `need-human` → 확정 전이가 아직 없으면 **이어서 작성** → 새 커밋이면 **리뷰** → 지적이 있으면 **재작업** → 지적 0이면 병합 대기.
+2. 남은 동시 슬롯(`MaxConcurrent − 열린 spec PR 수`)만큼 새 후보에 착수. 시작 즉시 draft PR.
+
+**설계 결정**
+- 확정 전이(`registered|reconfirm → confirmed`)는 AI가 아니라 **코드가** 작성 완료 시 PR 브랜치의 `catalog.json`에 적용한다. 작성 완료 = 전이가 적용됨(미완성 브랜치 판별 기준).
+- 게이트(`CheckPR`): `catalog.json`이 "base + 확정 전이 하나"와 정확히 같아야 하고(AI의 상태·기준점 임의 수정 차단), 계약·인수 조건·E2E 산출물이 있어야 한다. 리뷰 AI가 통과시켜도 이 검사가 막는다.
+- 리뷰는 작성 세션과 분리된 읽기 전용 세션(`Read,Grep,Glob`). 출력의 마지막 ```json 블록을 파싱하고, 형식 위반은 '지적 없음'이 아니라 오류로 처리해 다음 사이클에 재시도한다.
+- 세션은 stateless이므로 리뷰 지적 목록·세션 결과(마커)·사람의 답변(닫힌 질문 이슈)을 PR 코멘트와 이슈에서 복원해 프롬프트로 다시 준다.
+- 사람 판단이 필요하면 세션이 `.uroboros/question.md`를 쓰고, 코드가 질문 이슈(`question`, `req:<ID>`)로 올린 뒤 커밋 전에 지운다.
+- 반복 실패 에스컬레이션: 턴 한도 연속 10회, 리뷰 지적 연속 5회 → `need-human`.
+- GitHub는 자기가 만든 PR을 같은 계정이 승인할 수 없으므로, "코드가 승인"은 PR을 ready로 바꾸고 `gate-passed` 라벨을 붙이는 것으로 구현했다.

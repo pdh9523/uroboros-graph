@@ -25,6 +25,7 @@ type PR struct {
 	Number int
 	Title  string
 	Head   string // 브랜치명
+	SHA    string // head 커밋(리뷰가 어느 커밋을 봤는지 식별)
 	Draft  bool
 	State  string
 	URL    string
@@ -144,6 +145,48 @@ func (c *Client) CloseIssue(ctx context.Context, number int) error {
 	return err
 }
 
+// PRComments는 PR 코멘트 본문을 시간순으로 돌려준다.
+func (c *Client) PRComments(ctx context.Context, number int) ([]string, error) {
+	out, err := c.gh(ctx, "pr", "view", strconv.Itoa(number), "--json", "comments")
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		Comments []struct {
+			Body string `json:"body"`
+		} `json:"comments"`
+	}
+	if err := json.Unmarshal([]byte(out), &raw); err != nil {
+		return nil, fmt.Errorf("PR 코멘트 파싱: %w", err)
+	}
+	res := make([]string, len(raw.Comments))
+	for i, cm := range raw.Comments {
+		res[i] = cm.Body
+	}
+	return res, nil
+}
+
+func (c *Client) CommentPR(ctx context.Context, number int, body string) error {
+	_, err := c.gh(ctx, "pr", "comment", strconv.Itoa(number), "--body", body)
+	return err
+}
+
+// MarkReady는 draft PR을 리뷰 가능 상태로 바꾼다.
+func (c *Client) MarkReady(ctx context.Context, number int) error {
+	_, err := c.gh(ctx, "pr", "ready", strconv.Itoa(number))
+	return err
+}
+
+func (c *Client) AddPRLabel(ctx context.Context, number int, label string) error {
+	_, err := c.gh(ctx, "pr", "edit", strconv.Itoa(number), "--add-label", label)
+	return err
+}
+
+func (c *Client) RemovePRLabel(ctx context.Context, number int, label string) error {
+	_, err := c.gh(ctx, "pr", "edit", strconv.Itoa(number), "--remove-label", label)
+	return err
+}
+
 // ClosePR은 PR을 닫고 원격 브랜치를 삭제한다.
 func (c *Client) ClosePR(ctx context.Context, number int) error {
 	_, err := c.gh(ctx, "pr", "close", strconv.Itoa(number), "--delete-branch")
@@ -163,7 +206,7 @@ func NumberFromURL(url string) (int, error) {
 // ListPRs는 PR을 조회한다. state: open|closed|merged|all
 func (c *Client) ListPRs(ctx context.Context, state string) ([]PR, error) {
 	out, err := c.gh(ctx, "pr", "list", "--state", state, "--limit", "500",
-		"--json", "number,title,headRefName,isDraft,state,url,labels")
+		"--json", "number,title,headRefName,headRefOid,isDraft,state,url,labels")
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +214,7 @@ func (c *Client) ListPRs(ctx context.Context, state string) ([]PR, error) {
 		Number int       `json:"number"`
 		Title  string    `json:"title"`
 		Head   string    `json:"headRefName"`
+		SHA    string    `json:"headRefOid"`
 		Draft  bool      `json:"isDraft"`
 		State  string    `json:"state"`
 		URL    string    `json:"url"`
@@ -181,7 +225,7 @@ func (c *Client) ListPRs(ctx context.Context, state string) ([]PR, error) {
 	}
 	res := make([]PR, len(raw))
 	for i, r := range raw {
-		res[i] = PR{r.Number, r.Title, r.Head, r.Draft, r.State, r.URL, names(r.Labels)}
+		res[i] = PR{r.Number, r.Title, r.Head, r.SHA, r.Draft, r.State, r.URL, names(r.Labels)}
 	}
 	return res, nil
 }
