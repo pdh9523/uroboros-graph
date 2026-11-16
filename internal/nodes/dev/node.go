@@ -67,7 +67,7 @@ type Config struct {
 // DefaultImplementTools는 Go 프로젝트 구현 세션의 기본 허용 도구다. 외부 접근·삭제·push는 포함하지 않는다.
 var DefaultImplementTools = []string{
 	"Read", "Grep", "Glob", "Edit", "Write",
-	"Bash(go build:*)", "Bash(go test:*)", "Bash(go vet:*)", "Bash(go mod:*)", "Bash(gofmt:*)",
+	"Bash(go build:*)", "Bash(go test:*)", "Bash(go vet:*)", "Bash(go mod:*)", "Bash(go get:*)", "Bash(gofmt:*)",
 	"Bash(git add:*)", "Bash(git commit:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)",
 }
 
