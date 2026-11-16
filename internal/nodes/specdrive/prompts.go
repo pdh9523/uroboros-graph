@@ -184,3 +184,6 @@ func ReviewPrompt(r core.Requirement, qas []QA) string {
 {"findings":[{"where":"파일 경로","issue":"무엇이 왜 문제인지","severity":"blocker"}]}
 `+"```", ConventionsFile, renderReq(r), renderAnswers(r, qas), decisionKinds, ConventionsFile)
 }
+
+// RenderAnswers는 사람이 이미 답한 질문을 프롬프트용으로 렌더링한다. dev 노드도 같은 형식을 쓴다.
+func RenderAnswers(r core.Requirement, qas []QA) string { return renderAnswers(r, qas) }

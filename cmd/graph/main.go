@@ -1,6 +1,7 @@
 // graph는 자율 그래프 주도 개발의 실행 진입점이다.
 //
 //	graph run spec-drive [-repo owner/name] [-root .]   스펙 저장소에서 spec-drive 한 사이클 실행
+//	graph run dev -spec-root S -dev-root D [-spec-repo o/n] [-dev-repo o/n]   개발 저장소에서 dev 한 사이클 실행
 //	graph catalog add -id ID -title T [-source f]...    요구사항 등록(upstream 노드 도입 전 수동 경로)
 //	graph catalog depends -id ID [-on DEP]...           선행 요구사항 교체(-on 생략 시 비움, 확정 전 상태만)
 //	graph catalog list                                  카탈로그 조회
@@ -23,6 +24,7 @@ import (
 	"github.com/pdh9523/uroboros-graph/internal/execx"
 	"github.com/pdh9523/uroboros-graph/internal/github"
 	"github.com/pdh9523/uroboros-graph/internal/gitws"
+	"github.com/pdh9523/uroboros-graph/internal/nodes/dev"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/specdrive"
 )
 
@@ -46,6 +48,8 @@ func run(ctx context.Context, args []string) error {
 	switch args[0] + " " + args[1] {
 	case "run spec-drive":
 		return runSpecDrive(ctx, args[2:])
+	case "run dev":
+		return runDev(ctx, args[2:])
 	case "catalog add":
 		return catalogAdd(args[2:])
 	case "catalog depends":
@@ -114,6 +118,84 @@ func runSpecDrive(ctx context.Context, args []string) error {
 		fmt.Println(" • 할 일 없음")
 	}
 	return err
+}
+
+func runDev(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("run dev", flag.ContinueOnError)
+	specRoot := fs.String("spec-root", ".", "스펙 저장소 클론 경로(병합 대상 브랜치 상태여야 한다, 읽기 전용으로 쓴다)")
+	devRoot := fs.String("dev-root", "", "개발 저장소 클론 경로(필수)")
+	specRepo := fs.String("spec-repo", "", "스펙 저장소 owner/name (비우면 spec-root의 원격에서 추정)")
+	devRepo := fs.String("dev-repo", "", "개발 저장소 owner/name (비우면 dev-root의 원격에서 추정)")
+	specBase := fs.String("spec-base", "main", "스펙 저장소 병합 대상 브랜치")
+	base := fs.String("base", "main", "개발 저장소 병합 대상 브랜치")
+	maxConc := fs.Int("max-concurrent", 3, "동시에 열려 있을 수 있는 구현 PR 수")
+	maxTurns := fs.Int("max-turns", 100, "구현·재작업 세션 턴 한도")
+	reviewTurns := fs.Int("review-max-turns", 30, "리뷰 세션 턴 한도")
+	timeout := fs.Duration("session-timeout", 45*time.Minute, "세션 최대 실행 시간")
+	model := fs.String("model", "", "세션 모델(비우면 기본값)")
+	var pluginDirs, tools multi
+	fs.Var(&pluginDirs, "plugin-dir", "세션에 로드할 플러그인 경로(반복 가능)")
+	fs.Var(&tools, "allow-tool", "구현 세션 허용 도구(반복 가능, 주면 기본값(Go)을 대체한다. 예: 'Bash(npm test:*)')")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *devRoot == "" {
+		return errors.New("-dev-root 가 필요하다")
+	}
+	absSpec, err := filepath.Abs(*specRoot)
+	if err != nil {
+		return err
+	}
+	absDev, err := filepath.Abs(*devRoot)
+	if err != nil {
+		return err
+	}
+	r := execx.OS{}
+	if *specRepo == "" {
+		if *specRepo, err = inferRepo(ctx, r, absSpec); err != nil {
+			return fmt.Errorf("스펙 저장소를 추정하지 못했다(-spec-repo로 지정): %w", err)
+		}
+	}
+	if *devRepo == "" {
+		if *devRepo, err = inferRepo(ctx, r, absDev); err != nil {
+			return fmt.Errorf("개발 저장소를 추정하지 못했다(-dev-repo로 지정): %w", err)
+		}
+	}
+	if err := syncRoot(ctx, r, absSpec, *specBase); err != nil {
+		return fmt.Errorf("스펙 저장소: %w", err)
+	}
+	if err := syncRoot(ctx, r, absDev, *base); err != nil {
+		return fmt.Errorf("개발 저장소: %w", err)
+	}
+
+	specHub := &github.Client{R: r, Repo: *specRepo}
+	devHub := &github.Client{R: r, Repo: *devRepo}
+	node := &dev.Node{
+		Cfg: dev.Config{
+			SpecRoot: absSpec, SpecRepo: *specRepo, Base: *base, MaxConcurrent: *maxConc, MaxTurns: *maxTurns,
+			ReviewMaxTurns: *reviewTurns, SessionTimeout: *timeout, Model: *model, PluginDirs: pluginDirs, AllowedTools: tools,
+		},
+		Spec:  specHub,
+		Dev:   devHub,
+		AI:    &ai.Runner{R: r},
+		WS:    &gitws.Worktrees{R: r, Repo: absDev, Base: *base},
+		Draft: &ai.DraftSyncer{R: r, PRs: devHub},
+	}
+
+	fmt.Printf("dev 시작: 스펙 %s · 개발 %s\n", *specRepo, *devRepo)
+	rep, err := node.Run(ctx)
+	for _, a := range rep.Actions {
+		fmt.Println(" •", a)
+	}
+	if len(rep.Actions) == 0 {
+		fmt.Println(" • 할 일 없음")
+	}
+	return err
+}
+
+func inferRepo(ctx context.Context, r execx.Runner, root string) (string, error) {
+	out, err := execx.Ok(r.Run(ctx, execx.Cmd{Dir: root, Name: "gh", Args: []string{"repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"}}))
+	return strings.TrimSpace(out.Stdout), err
 }
 
 // syncRoot는 root가 원격 base의 최신 상태인지 확인한다. 카탈로그의 기준은 병합된 base여야 한다.

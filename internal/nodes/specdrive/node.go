@@ -280,7 +280,7 @@ func (n *Node) work(ctx context.Context, dir string, prNum int, r core.Requireme
 	}
 	rep.add("%s: 세션 %s ($%.2f)", r.ID, res.Outcome, res.CostUSD)
 
-	q, err := takeQuestion(dir)
+	q, err := TakeQuestion(dir)
 	if err != nil {
 		return err
 	}
@@ -373,11 +373,17 @@ func clip(s string, max int) string {
 	return s
 }
 
-// answered는 사람이 이미 답한(닫힌) 질문들이다. 이 요구사항의 것은 전부, 다른 요구사항의 것은 참고로 최근 일부만 준다.
+// CollectAnswers는 사람이 이미 답한(닫힌) 질문들이다. 이 요구사항의 것은 전부, 다른 요구사항의 것은 참고로 최근 일부만 준다.
 // 다른 요구사항의 답변에는 프로젝트 전반의 결정(스택, 테스트 방식 등)이 들어 있어, CONVENTIONS.md가 병합되기 전에도
 // 같은 질문이 반복되지 않게 한다.
-func (n *Node) answered(ctx context.Context, id string) ([]QA, error) {
-	closed, err := n.Hub.ListIssues(ctx, "closed", github.LabelQuestion)
+// AnswerSource는 질문 이슈와 답변(코멘트)을 읽을 수 있는 저장소다. spec-drive와 dev 노드가 함께 쓴다.
+type AnswerSource interface {
+	ListIssues(ctx context.Context, state string, labels ...string) ([]github.Issue, error)
+	IssueComments(ctx context.Context, number int) ([]string, error)
+}
+
+func CollectAnswers(ctx context.Context, src AnswerSource, id string) ([]QA, error) {
+	closed, err := src.ListIssues(ctx, "closed", github.LabelQuestion)
 	if err != nil {
 		return nil, err
 	}
@@ -388,7 +394,7 @@ func (n *Node) answered(ctx context.Context, id string) ([]QA, error) {
 		if req == "" {
 			continue
 		}
-		cs, err := n.Hub.IssueComments(ctx, is.Number)
+		cs, err := src.IssueComments(ctx, is.Number)
 		if err != nil {
 			return nil, err
 		}
@@ -415,6 +421,10 @@ func (n *Node) answered(ctx context.Context, id string) ([]QA, error) {
 	return append(own, others...), nil
 }
 
+func (n *Node) answered(ctx context.Context, id string) ([]QA, error) {
+	return CollectAnswers(ctx, n.Hub, id)
+}
+
 func (n *Node) draftSpec(dir string, r core.Requirement) ai.DraftSpec {
 	return ai.DraftSpec{
 		Dir: dir, Branch: Branch(r.ID), Base: n.Cfg.Base,
@@ -423,8 +433,8 @@ func (n *Node) draftSpec(dir string, r core.Requirement) ai.DraftSpec {
 	}
 }
 
-// takeQuestion은 세션이 남긴 질문 파일을 읽고 지운다(PR에 커밋되지 않게).
-func takeQuestion(dir string) (string, error) {
+// TakeQuestion은 세션이 남긴 질문 파일을 읽고 지운다(PR에 커밋되지 않게). dev 노드도 같은 규약을 쓴다.
+func TakeQuestion(dir string) (string, error) {
 	p := filepath.Join(dir, QuestionFile)
 	b, err := os.ReadFile(p)
 	if os.IsNotExist(err) {
