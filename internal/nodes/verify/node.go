@@ -334,8 +334,9 @@ func (n *Node) promote(ctx context.Context, c candidate, rev string) (int, error
 		}
 		url, err := n.SpecDraft.Sync(ctx, ai.DraftSpec{
 			Dir: dir, Branch: branch, Base: n.Cfg.Base,
-			Title: fmt.Sprintf("[verify] %s 검증 완료", c.Req.ID),
-			Body:  fmt.Sprintf("요구사항 `%s`가 배포 리비전 `%s`에서 E2E를 통과해 `verified`로 승격합니다(자동 병합).", c.Req.ID, rev),
+			Title:         fmt.Sprintf("[verify] %s 검증 완료", c.Req.ID),
+			CommitMessage: fmt.Sprintf("chore: %s 검증 완료 → verified (리비전 %s)", c.Req.ID, short(rev)),
+			Body:          fmt.Sprintf("요구사항 `%s`가 배포 리비전 `%s`에서 E2E를 통과해 `verified`로 승격합니다(자동 병합).", c.Req.ID, rev),
 		})
 		if err != nil {
 			return 0, err

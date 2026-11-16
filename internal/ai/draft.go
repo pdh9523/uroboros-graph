@@ -21,6 +21,9 @@ type DraftSpec struct {
 	Base   string // 병합 대상(예: main)
 	Title  string
 	Body   string
+	// CommitMessage는 커밋 안 된 변경을 커밋할 때의 메시지다. 비우면 세션 중단 복구용 WIP 메시지를 쓴다.
+	// 세션이 아닌 코드가 만든 변경(승격 PR 등)은 의미 있는 메시지를 줘야 squash 병합 후 main 이력이 읽힌다.
+	CommitMessage string
 }
 
 // DraftSyncer는 세션 시작·중단 시점에 작업물을 서버에 남긴다.
@@ -47,7 +50,11 @@ func (d *DraftSyncer) Sync(ctx context.Context, s DraftSpec) (string, error) {
 		if _, err := git("add", "-A"); err != nil {
 			return "", err
 		}
-		if _, err := git("commit", "-m", "wip: 세션 중단 시점 자동 저장"); err != nil {
+		msg := s.CommitMessage
+		if msg == "" {
+			msg = "wip: 세션 중단 시점 자동 저장"
+		}
+		if _, err := git("commit", "-m", msg); err != nil {
 			return "", err
 		}
 	}

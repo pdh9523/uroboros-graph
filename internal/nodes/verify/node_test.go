@@ -295,6 +295,9 @@ func TestPassPromotesViaAutoMergedPRAndAnnouncesToFE(t *testing.T) {
 	if r, _ := catalogAt(t, e.specWS.dirs[0]).Get("A"); r.Status != core.Verified {
 		t.Errorf("승격 브랜치의 카탈로그에서 A가 verified여야 함: %v", r.Status)
 	}
+	if len(e.draft.specs) == 1 && (!strings.Contains(e.draft.specs[0].CommitMessage, "A 검증 완료") || strings.HasPrefix(e.draft.specs[0].CommitMessage, "wip")) {
+		t.Errorf("승격 커밋 메시지가 의미 있어야 함(실제 실행에서 wip로 남은 문제): %q", e.draft.specs[0].CommitMessage)
+	}
 	if len(e.draft.specs) != 1 || !strings.Contains(e.draft.specs[0].Title, "[verify] A 검증 완료") || e.draft.specs[0].Branch != "verify/A" {
 		t.Errorf("승격 PR: %+v", e.draft.specs)
 	}

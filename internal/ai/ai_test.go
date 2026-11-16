@@ -170,3 +170,32 @@ func TestSyncPushFailureIsReported(t *testing.T) {
 		t.Errorf("push 실패 시 PR을 만들면 안 됨: err=%v created=%d", err, prs.created)
 	}
 }
+
+func TestSyncCommitMessageIsConfigurable(t *testing.T) {
+	commitMsg := func(spec DraftSpec) string {
+		f := &execx.Fake{Handler: func(c execx.Cmd) (execx.Result, error) {
+			switch {
+			case strings.HasPrefix(c.Line(), "git status"):
+				return execx.Result{Stdout: " M catalog.json\n"}, nil
+			case strings.HasPrefix(c.Line(), "git rev-list"):
+				return execx.Result{Stdout: "1\n"}, nil
+			}
+			return execx.Result{}, nil
+		}}
+		if _, err := (&DraftSyncer{R: f, PRs: &fakePRs{}}).Sync(context.Background(), spec); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range f.Calls {
+			if c.Name == "git" && len(c.Args) > 0 && c.Args[0] == "commit" {
+				return c.Args[len(c.Args)-1]
+			}
+		}
+		return ""
+	}
+	if got := commitMsg(DraftSpec{Branch: "b", Base: "main"}); !strings.HasPrefix(got, "wip:") {
+		t.Errorf("기본은 WIP 메시지: %q", got)
+	}
+	if got := commitMsg(DraftSpec{Branch: "b", Base: "main", CommitMessage: "chore: 의미 있는 메시지"}); got != "chore: 의미 있는 메시지" {
+		t.Errorf("지정한 메시지를 써야 함(승격 커밋이 wip로 남으면 main 이력이 오해를 부른다): %q", got)
+	}
+}
