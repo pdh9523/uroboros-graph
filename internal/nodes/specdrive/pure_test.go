@@ -178,3 +178,21 @@ func TestPromptsCarryContext(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionTitle(t *testing.T) {
+	long := strings.Repeat("긴", 200)
+	cases := []struct{ in, want string }{
+		{"# 세션 종료 후 대화는?", "세션 종료 후 대화는?"},
+		{"[질문] LOGIN-1: 계정 준비는?", "계정 준비는?"},
+		{"## [질문] LOGIN-1: [질문] LOGIN-1: 중복", "중복"},
+		{"LOGIN-1: 접두만", "접두만"},
+	}
+	for _, c := range cases {
+		if got := QuestionTitle("LOGIN-1", c.in); got != c.want {
+			t.Errorf("%q → %q, 기대 %q", c.in, got, c.want)
+		}
+	}
+	if got := QuestionTitle("A", long); len([]rune(got)) != 80 || !strings.HasSuffix(got, "…") {
+		t.Errorf("긴 제목을 80자로 줄여야 함: %d자", len([]rune(got)))
+	}
+}

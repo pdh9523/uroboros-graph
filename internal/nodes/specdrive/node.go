@@ -345,7 +345,7 @@ func (n *Node) review(ctx context.Context, base, head *core.Catalog, dir string,
 
 func (n *Node) askHuman(ctx context.Context, r core.Requirement, prNum int, question string) error {
 	title, body, _ := strings.Cut(question, "\n")
-	title = strings.TrimSpace(strings.TrimLeft(title, "# "))
+	title = QuestionTitle(r.ID, title)
 	if err := n.Hub.EnsureLabel(ctx, github.ReqLabel(r.ID), "요구사항 "+r.ID); err != nil {
 		return err
 	}
@@ -410,4 +410,24 @@ func hasLabel(labels []string, want string) bool {
 		}
 	}
 	return false
+}
+
+const maxTitleRunes = 80
+
+// QuestionTitle은 세션이 쓴 질문 첫 줄을 이슈 제목으로 다듬는다.
+// 세션이 스스로 붙인 "[질문] ID:" 접두를 지우고(발행 시 코드가 다시 붙인다) 너무 길면 자른다.
+func QuestionTitle(id, line string) string {
+	t := strings.TrimSpace(strings.TrimLeft(line, "# "))
+	for {
+		before := t
+		t = strings.TrimSpace(strings.TrimPrefix(t, "[질문]"))
+		t = strings.TrimSpace(strings.TrimPrefix(t, id+":"))
+		if t == before {
+			break
+		}
+	}
+	if r := []rune(t); len(r) > maxTitleRunes {
+		t = string(r[:maxTitleRunes-1]) + "…"
+	}
+	return t
 }
