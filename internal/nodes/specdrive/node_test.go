@@ -386,6 +386,57 @@ func TestFindingsRevokeEarlierGatePassed(t *testing.T) {
 	}
 }
 
+func TestNotesOnlyReviewPassesTheGate(t *testing.T) {
+	e := newEnv(t, core.Requirement{ID: "A"})
+	e.hub.prs = []github.PR{e.pr("A", "s1")}
+	e.confirmedBranch("A", true)
+	e.ai.handler = func(ai.Session) ai.Result {
+		return completed("```json\n{\"findings\":[{\"where\":\"decisions.md\",\"issue\":\"이유가 약함\",\"severity\":\"note\"}]}\n```")
+	}
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.hub.ready) != 1 || !contains(e.hub.labeled[7], LabelGatePassed) || contains(e.hub.labeled[7], LabelNeedsRework) {
+		t.Errorf("참고만 있으면 게이트를 통과해야 함: ready=%v labels=%v", e.hub.ready, e.hub.labeled[7])
+	}
+	if c := strings.Join(e.hub.commented[7], "\n"); !strings.Contains(c, "이유가 약함") {
+		t.Error("참고 항목이 PR 코멘트에 남아야 함(사람이 볼 수 있게)")
+	}
+}
+
+func TestReworkOnlyReceivesBlockers(t *testing.T) {
+	e := newEnv(t, core.Requirement{ID: "A"})
+	e.hub.prs = []github.PR{e.pr("A", "s1")}
+	e.hub.prComments[7] = []string{FormatReview("s1", []Finding{
+		{Where: "contract.md", Issue: "차단-모순", Severity: SeverityBlocker},
+		{Where: "decisions.md", Issue: "참고-사소함", Severity: SeverityNote},
+	}, 0)}
+	e.confirmedBranch("A", true)
+	e.ai.handler = func(ai.Session) ai.Result { return completed("") }
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	p := e.ai.sessions[0].Prompt
+	if !strings.Contains(p, "차단-모순") || strings.Contains(p, "참고-사소함") {
+		t.Error("재작업에는 차단 지적만 전달해야 함(참고는 재작업을 일으키지 않는다)")
+	}
+}
+
+func TestNoteOnlyLastReviewWaitsForHumanWithoutRework(t *testing.T) {
+	e := newEnv(t, core.Requirement{ID: "A"})
+	e.hub.prs = []github.PR{e.pr("A", "s1")}
+	e.hub.prComments[7] = []string{FormatReview("s1", []Finding{{Where: "d", Issue: "참고", Severity: SeverityNote}}, 0)}
+	e.confirmedBranch("A", true)
+	e.ai.handler = func(ai.Session) ai.Result { t.Fatal("참고만 있는데 재작업이 시작됨"); return ai.Result{} }
+	rep, err := e.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(rep.Actions, "\n"), "병합 대기") {
+		t.Errorf("병합 대기로 기록돼야 함: %v", rep.Actions)
+	}
+}
+
 func TestDeterministicGateOverridesAIPass(t *testing.T) {
 	e := newEnv(t, core.Requirement{ID: "A"})
 	e.hub.prs = []github.PR{e.pr("A", "s1")}

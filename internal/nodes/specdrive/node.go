@@ -246,9 +246,9 @@ func (n *Node) handlePR(ctx context.Context, cat *core.Catalog, pr github.PR, id
 	case !reviewed || last.SHA != pr.SHA:
 		rep.add("%s: PR #%d 리뷰", id, pr.Number)
 		return n.review(ctx, cat, headCat, dir, pr, req, qas, rep)
-	case len(last.Findings) > 0:
-		rep.add("%s: PR #%d 지적 %d건 재작업", id, pr.Number, len(last.Findings))
-		return n.work(ctx, dir, pr.Number, req, ReworkPrompt(req, qas, last.Findings), rep)
+	case len(last.Blockers()) > 0:
+		rep.add("%s: PR #%d 차단 지적 %d건 재작업", id, pr.Number, len(last.Blockers()))
+		return n.work(ctx, dir, pr.Number, req, ReworkPrompt(req, qas, last.Blockers()), rep)
 	default:
 		rep.add("%s: PR #%d 게이트 통과 — 사람의 병합 대기", id, pr.Number)
 		return nil
@@ -325,13 +325,13 @@ func (n *Node) review(ctx context.Context, base, head *core.Catalog, dir string,
 		return err
 	}
 	for _, p := range CheckPR(base, head, r.ID, os.DirFS(dir)) {
-		findings = append(findings, Finding{Where: "gate", Issue: p})
+		findings = append(findings, Finding{Where: "gate", Issue: p, Severity: SeverityBlocker})
 	}
 
 	if err := n.Hub.CommentPR(ctx, pr.Number, FormatReview(pr.SHA, findings, res.CostUSD)); err != nil {
 		return err
 	}
-	if len(findings) > 0 {
+	if len(Blockers(findings)) > 0 { // note만 있으면 게이트는 통과한다
 		// 이전 리뷰에서 통과했더라도 새 지적이 생겼으면 병합 가능 표시를 거둔다.
 		_ = n.Hub.RemovePRLabel(ctx, pr.Number, LabelGatePassed) // 라벨이 없을 수도 있다
 		return n.Hub.AddPRLabel(ctx, pr.Number, LabelNeedsRework)

@@ -154,28 +154,103 @@ func TestPromptsCarryContext(t *testing.T) {
 	r := core.Requirement{ID: "A", Title: "로그인", Sources: []string{"login.md"}}
 	qas := []QA{{Question: "비밀번호 정책?", Answers: []string{"8자 이상"}}}
 	w := WritePrompt(r, qas)
-	for _, frag := range []string{"A", "login.md", "8자 이상", "catalog.json은 절대 수정하지 않는다", QuestionFile, ContractFile("A"), E2EDir("A")} {
+	for _, frag := range []string{"A", "login.md", "8자 이상", "catalog.json은 절대 수정하지 않는다", QuestionFile, ContractFile("A"), E2EDir("A"), DecisionsFile("A")[:len("specs/")]} {
 		if !strings.Contains(w, frag) {
 			t.Errorf("작성 프롬프트에 %q 없음", frag)
 		}
 	}
-	for _, frag := range []string{"[AI 해석", "BASE_URL", "import하거나 호출하지 않는다"} {
+	for _, frag := range []string{"BASE_URL", "import하거나 호출하지 않는다"} {
 		if !strings.Contains(w, frag) {
 			t.Errorf("작성 프롬프트에 %q 규칙이 없음", frag)
 		}
 	}
 	rw := ReworkPrompt(r, nil, []Finding{{Where: "contract.md", Issue: "오류 코드 누락"}})
-	if !strings.Contains(rw, "오류 코드 누락") {
-		t.Error("재작업 프롬프트에 지적이 없음")
+	if !strings.Contains(rw, "오류 코드 누락") || !strings.Contains(rw, "차단 지적") {
+		t.Error("재작업 프롬프트에 차단 지적이 없음")
 	}
 	rv := ReviewPrompt(r, qas)
 	if !strings.Contains(rv, "수정하지 않는다") || !strings.Contains(rv, "```json") {
 		t.Error("리뷰 프롬프트가 읽기 전용/출력 형식을 명시하지 않음")
 	}
-	for _, frag := range []string{"구현 코드", "[AI 해석"} {
-		if !strings.Contains(rv, frag) {
-			t.Errorf("리뷰 프롬프트에 %q 점검이 없음", frag)
+	if !strings.Contains(rv, "구현 코드") {
+		t.Error("리뷰 프롬프트에 구현 의존 E2E 점검이 없음")
+	}
+}
+
+// 결정 분류(A/B/C) 설계가 프롬프트에 유지되는지 고정한다. 이 규칙들이 빠지면 사람 개입의 종류가 무너진다.
+func TestDecisionPolicyInPrompts(t *testing.T) {
+	r := core.Requirement{ID: "A"}
+	w := WritePrompt(r, nil)
+	for _, frag := range []string{
+		"산출물을 쓰기 전에 반드시 질문한다",              // A: 생성 전 확인
+		"A가 하나라도 있으면 산출물을 쓰지 말고 질문하고 종료한다", // 질문 후 멈춤
+		"질문 개수에는 제한이 없다",                   // 질문 횟수를 줄이지 않는다
+		"질문하지 않고 정하되 기록한다",                 // B: 차단 없이 기록
+		"병합을 막지 않는다",                       // B 기록은 게이트와 무관
+		ConventionsFile,                    // 규약 누적
+	} {
+		if !strings.Contains(w, frag) {
+			t.Errorf("작성 프롬프트에 정책 %q 가 없음", frag)
 		}
+	}
+	// 계약 본문에 항목마다 표시를 다는 방식으로 되돌아가면 안 된다.
+	if strings.Contains(w, "[AI 해석") {
+		t.Error("인라인 [AI 해석] 표시 규칙이 되살아남")
+	}
+
+	rv := ReviewPrompt(r, nil)
+	for _, frag := range []string{"blocker — 병합을 막는다", "note — 병합을 막지 않는다", "A유형 결정을 질문 없이 조용히 정했다", "애매하면 blocker가 아니라 note", "C유형", `"severity"`} {
+		if !strings.Contains(rv, frag) {
+			t.Errorf("리뷰 프롬프트에 %q 가 없음", frag)
+		}
+	}
+	if strings.Contains(rv, "[AI 해석") {
+		t.Error("리뷰가 표시 누락을 지적하는 규칙이 되살아남")
+	}
+}
+
+func TestSeverityParsingAndFiltering(t *testing.T) {
+	out := "```json\n{\"findings\":[" +
+		"{\"where\":\"a\",\"issue\":\"x\",\"severity\":\"blocker\"}," +
+		"{\"where\":\"b\",\"issue\":\"y\",\"severity\":\"note\"}," +
+		"{\"where\":\"c\",\"issue\":\"z\"}," + // 심각도 누락 → blocker(안전한 쪽)
+		"{\"where\":\"d\",\"issue\":\"w\",\"severity\":\"???\"}]}\n```"
+	fs, err := ParseFindings(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, n := Blockers(fs), Notes(fs); len(b) != 3 || len(n) != 1 || n[0].Where != "b" {
+		t.Errorf("blockers=%v notes=%v", b, n)
+	}
+}
+
+func TestFormatReviewDistinguishesBlockersAndNotes(t *testing.T) {
+	note := Finding{Where: "decisions.md", Issue: "이유 약함", Severity: SeverityNote}
+	block := Finding{Where: "contract.md", Issue: "모순", Severity: SeverityBlocker}
+
+	onlyNote := FormatReview("s", []Finding{note}, 0)
+	if !strings.Contains(onlyNote, "차단 지적 없음") || !strings.Contains(onlyNote, "게이트를 통과") || strings.Contains(onlyNote, "재작업합니다") {
+		t.Errorf("참고만 있으면 통과로 표시해야 함:\n%s", onlyNote)
+	}
+	both := FormatReview("s", []Finding{block, note}, 0)
+	if !strings.Contains(both, "차단 지적 1건") || !strings.Contains(both, "참고 1건") || !strings.Contains(both, "재작업합니다") {
+		t.Errorf("차단+참고 표시:\n%s", both)
+	}
+	// 마커 왕복에서 심각도가 보존된다.
+	rec, ok := LastReview([]string{both})
+	if !ok || len(rec.Blockers()) != 1 || len(Notes(rec.Findings)) != 1 {
+		t.Errorf("심각도가 마커에 보존되지 않음: %+v", rec)
+	}
+}
+
+func TestTrailingFailedReviewsCountsOnlyBlockers(t *testing.T) {
+	note := FormatReview("s", []Finding{{Where: "a", Issue: "x", Severity: SeverityNote}}, 0)
+	block := FormatReview("s", []Finding{{Where: "a", Issue: "x", Severity: SeverityBlocker}}, 0)
+	if got := TrailingFailedReviews([]string{block, block, note}); got != 0 {
+		t.Errorf("note만 있는 리뷰는 통과로 세야 함: %d", got)
+	}
+	if got := TrailingFailedReviews([]string{note, block, block}); got != 2 {
+		t.Errorf("연속 blocker 리뷰 수: %d", got)
 	}
 }
 
