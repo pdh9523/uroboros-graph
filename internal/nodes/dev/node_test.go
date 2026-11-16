@@ -334,7 +334,7 @@ func TestStartImplementationOpensDraftPRAndSnapshotsSpec(t *testing.T) {
 	if s.MaxTurns != 100 || s.PermissionMode != "acceptEdits" {
 		t.Errorf("세션 설정: %+v", s)
 	}
-	for _, frag := range []string{".uroboros/spec/specs/A/contract.md", "티켓: #5", "스펙 결함", "자주"} {
+	for _, frag := range []string{".uroboros/spec/specs/A/contract.md", "티켓: #5", "스펙 결함", "자주", "빌드 산출물(바이너리)은 커밋하지 않는다"} {
 		if !strings.Contains(s.Prompt, frag) {
 			t.Errorf("프롬프트에 %q 없음", frag)
 		}
