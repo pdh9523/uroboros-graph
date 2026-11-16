@@ -33,12 +33,18 @@ func IDFromBranch(branch string) (string, bool) {
 
 var ticketRe = regexp.MustCompile(`<!-- uroboros:ticket spec=(\S+) -->`)
 
+// TicketMarker는 티켓 본문에 넣는 스펙 해시 마커다. 버그 티켓도 같은 마커를 달아야
+// dev 노드가 '스펙이 바뀌어 재구현이 필요하다'고 오해하지 않는다.
+func TicketMarker(specHash string) string {
+	return fmt.Sprintf("<!-- uroboros:ticket spec=%s -->", specHash)
+}
+
 // TicketBody는 티켓 본문이다. 티켓이 어느 스펙 버전(해시)을 기준으로 만들어졌는지 마커로 남긴다.
 // 구현 완료 후 스펙이 바뀌면 이 해시가 달라져 재구현 티켓이 새로 생긴다.
 func TicketBody(r core.Requirement, specHash, specRepo string) string {
 	return fmt.Sprintf("요구사항 `%s` — %s\n\n스펙: `%s` 저장소의 `specs/%s/` (계약·인수 조건·E2E)\n"+
-		"이 티켓 하나가 이 요구사항의 구현 작업과 히스토리를 담는다. 구현 PR이 병합되면 닫힌다.\n\n<!-- uroboros:ticket spec=%s -->",
-		r.ID, r.Title, specRepo, r.ID, specHash)
+		"이 티켓 하나가 이 요구사항의 구현 작업과 히스토리를 담는다. 구현 PR이 병합되면 닫힌다.\n\n%s",
+		r.ID, r.Title, specRepo, r.ID, TicketMarker(specHash))
 }
 
 // TicketSpecHash는 티켓 본문에서 스펙 해시를 읽는다.

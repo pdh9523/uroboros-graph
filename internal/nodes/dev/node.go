@@ -242,6 +242,11 @@ func (n *Node) ensureTickets(ctx context.Context, cat *core.Catalog, tickets []g
 	return tickets, errs
 }
 
+// LatestTicket은 요구사항의 가장 최근(번호가 큰) 티켓이다. onlyOpen이면 열린 것 중에서만 찾는다. verify 노드도 쓴다.
+func LatestTicket(tickets []github.Issue, id string, onlyOpen bool) *github.Issue {
+	return latestTicket(tickets, id, onlyOpen)
+}
+
 // latestTicket은 요구사항의 가장 최근(번호가 큰) 티켓이다. onlyOpen이면 열린 것 중에서만 찾는다.
 func latestTicket(tickets []github.Issue, id string, onlyOpen bool) *github.Issue {
 	var best *github.Issue

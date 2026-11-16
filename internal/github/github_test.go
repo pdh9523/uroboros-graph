@@ -110,3 +110,29 @@ func TestTrailingTurnLimits(t *testing.T) {
 		t.Error("연속 10회 한도 판정이 틀림")
 	}
 }
+
+func TestListPRsParsesMergeCommit(t *testing.T) {
+	c, _ := fakeGH(`[
+	 {"number":1,"title":"a","headRefName":"dev/A","headRefOid":"h1","isDraft":false,"state":"MERGED","url":"u1","labels":[],"mergeCommit":{"oid":"m1"}},
+	 {"number":2,"title":"b","headRefName":"dev/B","headRefOid":"h2","isDraft":true,"state":"OPEN","url":"u2","labels":[],"mergeCommit":null}]`)
+	prs, err := c.ListPRs(context.Background(), "all")
+	if err != nil || len(prs) != 2 {
+		t.Fatalf("prs=%+v err=%v", prs, err)
+	}
+	if prs[0].MergeSHA != "m1" || prs[1].MergeSHA != "" {
+		t.Errorf("병합 커밋: %q / %q (병합 안 된 PR은 비어 있어야 함)", prs[0].MergeSHA, prs[1].MergeSHA)
+	}
+}
+
+func TestMergePRSquashesAndDeletesBranch(t *testing.T) {
+	c, f := fakeGH("")
+	if err := c.MergePR(context.Background(), 9); err != nil {
+		t.Fatal(err)
+	}
+	line := f.Lines()[0]
+	for _, frag := range []string{"pr merge 9", "--squash", "--delete-branch", "-R o/spec"} {
+		if !strings.Contains(line, frag) {
+			t.Errorf("호출에 %q 없음: %s", frag, line)
+		}
+	}
+}

@@ -36,7 +36,7 @@
 ## 구현 순서
 1. ✅ core (카탈로그, 전이 게이트, 선별, 해시 변경 감지)
 2. ✅ github 어댑터(gh CLI, 라벨·브랜치·마커 규약), ai 세션 러너(`claude -p` 턴 한도·비용 수집·타임아웃), draft PR 동기화(시작/중단 복구, 멱등), 연속 중단 10회 `need-human` 판정
-3. ✅ spec-drive (`internal/nodes/specdrive`) → ✅ dev (`internal/nodes/dev`, 아래 참고) → verify → upstream → audit
+3. ✅ spec-drive (`internal/nodes/specdrive`) → ✅ dev (`internal/nodes/dev`) → ✅ verify (`internal/nodes/verify`, 아래 참고) → upstream → audit
 4. 워크플로우 템플릿, CLI(`graph init/status/run`), 대시보드
 
 ## spec-drive 구현 메모
@@ -99,3 +99,31 @@
 - 리뷰 모델(Finding, 마커)과 질문 파일 규약을 spec-drive 패키지에서 가져다 쓴다. 공유 패키지로 분리할 부채다.
 - PR이 병합 없이 닫히면 티켓이 열린 채 남아 다음 사이클에 같은 브랜치로 다시 착수한다.
 - 실제 `claude`·GitHub로 아직 실행해 보지 않았다(fake 기반 시나리오와 변형 테스트로만 검증).
+
+## verify 구현 메모
+거의 결정론적인 노드다. 대상 선별·배포 리비전 비교·E2E 실행·승격은 코드가 하고, AI는 **실패 원인 분석**에만 쓴다. `graph run verify -spec-root S -dev-root D [-fe-repo o/n]`.
+
+**검증 대상** = 카탈로그에서 `confirmed`이고, 개발 저장소의 **최근 티켓이 닫혔고**(구현 또는 버그 수정이 병합됨), 그 티켓이 **현재 스펙 해시**를 기준으로 만들어졌고, 구현 PR의 **병합 커밋이 배포 리비전의 조상(또는 같음)**인 요구사항. 열린 티켓(특히 버그)이 있으면 수정이 끝나기 전에 다시 검증하지 않고, 버그 수정이 병합·배포되면 자동으로 다시 검증 대상이 된다(영상의 "배포 리비전 비교").
+
+**통과 →** FE 저장소 통합 요청 이슈(`api-ready`, 멱등) → 스펙 저장소에 승격 PR(`verify/<ID>`, `confirmed → verified`)을 만들어 **사람 승인 없이 자동 병합**. FE 이슈를 승격보다 먼저 만드는 이유: 승격이 병합되면 더는 검증 대상이 아니라 재시도할 수 없기 때문이다. 병합이 실패하면 PR이 남고 다음 사이클에 그 PR을 재사용한다.
+
+**실패 →** 읽기 전용 AI 세션이 실패한 테스트·출력·구현 코드를 읽고 현상과 원인을 분석해 개발 저장소에 **버그 티켓**(`ticket`+`bug`+`req:<ID>`)을 발행한다. 티켓 본문에 현재 스펙 해시 마커를 달아야 dev 노드가 "스펙이 바뀌었다"고 오해해 재구현 티켓을 만들지 않는다. **분석 세션이 실패해도 실패 사실은 분석 없이라도 반드시 티켓으로 남긴다.** dev 노드가 버그를 우선 착수한다.
+
+**제품 버그가 아닌 실패는 티켓을 만들지 않는다.** 배포 환경 준비 실패, E2E 실행기 오류, 그리고 "실패한 테스트가 하나도 없는데 통과도 아님"(컴파일·환경 문제)은 오류로 보고한다. 제품 결함의 증거가 없는 상태에서 버그 티켓을 만들면 dev 노드가 없는 버그를 고치려 든다.
+
+**프로젝트별 어댑터(`internal/adapters/localgo`).** 영상의 "입력/출력 어댑터는 프로젝트마다 커스텀". 스펙의 E2E가 기대하는 환경변수(`TEST_ACCOUNTS`)와 서버가 읽는 시드 환경변수(`SEED_ACCOUNTS`)는 프로젝트마다 이름이 다르므로 스펙 저장소 루트의 `verify.json`으로 잇는다.
+```json
+{
+  "build": ["go", "build", "-o", "{out}", "./cmd/server"],
+  "server_env": {"ADDR": "127.0.0.1:{port}", "LOGIN_LOCK_DURATION": "2s", "SEED_ACCOUNTS": "{accounts}", "SEED_WITHDRAWN": "{withdrawn}"},
+  "e2e_env": {"LOGIN_LOCK_DURATION": "2s", "TEST_ACCOUNTS": "{accounts}", "TEST_WITHDRAWN_ACCOUNT": "{withdrawn}"},
+  "account_count": 64
+}
+```
+자리표시자: `{out}` `{port}` `{base_url}` `{accounts}` `{withdrawn}`. 서버 시드와 E2E 환경이 **같은 값**을 쓰도록 계정을 한 번만 만든다. 이 어댑터는 'main이 곧 배포본'이라고 보고 해당 리비전을 임시 워크트리에 빌드해 로컬에서 띄운다. 실제 배포 환경이 있는 프로젝트는 `verify.Deployer`(`Deployed`, `Deploy`)를 직접 구현해 대체한다. E2E 실행기는 스펙 저장소에 `go.mod`가 없어도 임시 모듈에서 `go mod tidy` 후 `go test`를 돌린다.
+
+**알려진 한계**
+- 'main이 곧 배포본'이라는 가정이라 배포 지연을 실제로 모사하지 못한다(`Deployer` 교체로 해결).
+- 시드 계정 수·형식(`u%d@example.com`)이 어댑터에 박혀 있다. 프로젝트가 다른 형식을 요구하면 어댑터 확장이 필요하다.
+- 한 사이클에서 요구사항을 순차 검증한다(병렬 없음).
+- 실제 `claude`·GitHub로 아직 실행해 보지 않았다.

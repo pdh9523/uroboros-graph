@@ -161,3 +161,32 @@ func TestCheckoutConflictingBaseFailsCleanly(t *testing.T) {
 		t.Errorf("실패한 worktree가 남음:\n%s", out)
 	}
 }
+
+func TestAncestry(t *testing.T) {
+	_, repo := setup(t)
+	c1 := sh(t, repo, "rev-parse", "HEAD")
+	os.WriteFile(filepath.Join(repo, "x.md"), []byte("x"), 0o644)
+	sh(t, repo, "add", "-A")
+	sh(t, repo, "commit", "-q", "-m", "c2")
+	c2 := sh(t, repo, "rev-parse", "HEAD")
+
+	a := &Ancestry{R: execx.OS{}, Repo: repo}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name     string
+		anc, des string
+		want     bool
+	}{
+		{"조상", c1, c2, true},
+		{"같은 커밋", c2, c2, true}, // 구현 병합 커밋이 곧 배포 리비전인 경우
+		{"후손은 조상이 아님", c2, c1, false},
+	} {
+		got, err := a.IsAncestor(ctx, tc.anc, tc.des)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got=%v err=%v want=%v", tc.name, got, err, tc.want)
+		}
+	}
+	if _, err := a.IsAncestor(ctx, "0000000000000000000000000000000000000000", c2); err == nil {
+		t.Error("없는 커밋은 false가 아니라 오류여야 함(배포 대기로 오인하면 영원히 검증이 안 된다)")
+	}
+}

@@ -78,3 +78,24 @@ func (w *Worktrees) Checkout(ctx context.Context, branch string) (dir string, ex
 	}
 	return dir, existing, cleanup, nil
 }
+
+// Ancestry는 커밋의 선후 관계를 묻는다(verify 노드의 배포 리비전 비교).
+type Ancestry struct {
+	R    execx.Runner
+	Repo string
+}
+
+// IsAncestor는 ancestor가 descendant의 조상(또는 같은 커밋)이면 true다. 알 수 없는 커밋은 오류다.
+func (a *Ancestry) IsAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
+	res, err := a.R.Run(ctx, execx.Cmd{Dir: a.Repo, Name: "git", Args: []string{"merge-base", "--is-ancestor", ancestor, descendant}})
+	if err != nil {
+		return false, err
+	}
+	switch res.ExitCode {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
+	}
+	return false, fmt.Errorf("커밋 선후 확인 실패(%s, %s): %s", ancestor, descendant, strings.TrimSpace(res.Stderr))
+}

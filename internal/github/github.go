@@ -26,10 +26,12 @@ type PR struct {
 	Title  string
 	Head   string // 브랜치명
 	SHA    string // head 커밋(리뷰가 어느 커밋을 봤는지 식별)
-	Draft  bool
-	State  string
-	URL    string
-	Labels []string
+	// MergeSHA는 병합된 PR의 병합 커밋이다(병합되지 않았으면 빈 문자열).
+	MergeSHA string
+	Draft    bool
+	State    string
+	URL      string
+	Labels   []string
 }
 
 // Client는 한 저장소("owner/name")에 대한 gh 호출을 담당한다.
@@ -187,6 +189,12 @@ func (c *Client) RemovePRLabel(ctx context.Context, number int, label string) er
 	return err
 }
 
+// MergePR은 PR을 squash로 병합하고 원격 브랜치를 삭제한다. 승격 PR처럼 사람 승인 없이 자동 병합하는 경우에만 쓴다.
+func (c *Client) MergePR(ctx context.Context, number int) error {
+	_, err := c.gh(ctx, "pr", "merge", strconv.Itoa(number), "--squash", "--delete-branch")
+	return err
+}
+
 // ClosePR은 PR을 닫고 원격 브랜치를 삭제한다.
 func (c *Client) ClosePR(ctx context.Context, number int) error {
 	_, err := c.gh(ctx, "pr", "close", strconv.Itoa(number), "--delete-branch")
@@ -206,15 +214,18 @@ func NumberFromURL(url string) (int, error) {
 // ListPRs는 PR을 조회한다. state: open|closed|merged|all
 func (c *Client) ListPRs(ctx context.Context, state string) ([]PR, error) {
 	out, err := c.gh(ctx, "pr", "list", "--state", state, "--limit", "500",
-		"--json", "number,title,headRefName,headRefOid,isDraft,state,url,labels")
+		"--json", "number,title,headRefName,headRefOid,isDraft,state,url,labels,mergeCommit")
 	if err != nil {
 		return nil, err
 	}
 	var raw []struct {
-		Number int       `json:"number"`
-		Title  string    `json:"title"`
-		Head   string    `json:"headRefName"`
-		SHA    string    `json:"headRefOid"`
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+		Head   string `json:"headRefName"`
+		SHA    string `json:"headRefOid"`
+		Merge  *struct {
+			Oid string `json:"oid"`
+		} `json:"mergeCommit"`
 		Draft  bool      `json:"isDraft"`
 		State  string    `json:"state"`
 		URL    string    `json:"url"`
@@ -225,7 +236,11 @@ func (c *Client) ListPRs(ctx context.Context, state string) ([]PR, error) {
 	}
 	res := make([]PR, len(raw))
 	for i, r := range raw {
-		res[i] = PR{r.Number, r.Title, r.Head, r.SHA, r.Draft, r.State, r.URL, names(r.Labels)}
+		pr := PR{Number: r.Number, Title: r.Title, Head: r.Head, SHA: r.SHA, Draft: r.Draft, State: r.State, URL: r.URL, Labels: names(r.Labels)}
+		if r.Merge != nil {
+			pr.MergeSHA = r.Merge.Oid
+		}
+		res[i] = pr
 	}
 	return res, nil
 }
