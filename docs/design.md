@@ -36,8 +36,8 @@
 ## 구현 순서
 1. ✅ core (카탈로그, 전이 게이트, 선별, 해시 변경 감지)
 2. ✅ github 어댑터(gh CLI, 라벨·브랜치·마커 규약), ai 세션 러너(`claude -p` 턴 한도·비용 수집·타임아웃), draft PR 동기화(시작/중단 복구, 멱등), 연속 중단 10회 `need-human` 판정
-3. ✅ spec-drive (`internal/nodes/specdrive`) → ✅ dev (`internal/nodes/dev`) → ✅ verify (`internal/nodes/verify`) → ✅ upstream (`internal/nodes/upstream`, 아래 참고) → audit
-4. 워크플로우 템플릿, CLI(`graph init/status/run`), 대시보드
+3. ✅ spec-drive (`internal/nodes/specdrive`) → ✅ dev (`internal/nodes/dev`) → ✅ verify (`internal/nodes/verify`) → ✅ upstream (`internal/nodes/upstream`) → audit
+4. ✅ 워크플로우 템플릿(`graph init workflow`, [docs/actions.md](actions.md)), CLI(`graph run/catalog/status/init`), 진행 현황(`graph status`). 웹 대시보드는 미구현
 
 ## spec-drive 구현 메모
 **스펙 저장소 레이아웃:** `catalog.json`, `CONVENTIONS.md`(사람이 확정한 프로젝트 규약), `specs/<ID>/{contract.md, acceptance.md, e2e/, decisions.md}`. 요구사항 하나의 확정 = PR 하나(브랜치 `spec/<ID>`), 병합이 곧 사람의 승인.
@@ -156,3 +156,10 @@
 - 요구사항 ID·분할의 일관성은 프롬프트와 리뷰에 의존한다(결정론 검사 없음).
 - 카탈로그 병합 후 spec-drive가 이어받는 흐름은 실제로 이어서 돌려 본 적이 없다.
 - 실제 `claude`·GitHub로 아직 실행해 보지 않았다.
+
+## Actions 순환 구현 메모
+자세한 설치·운영은 [actions.md](actions.md). 설계 결정만 적는다.
+- **한 틱 = 노드 4개를 순서대로.** 노드는 서로 호출하지 않고 독립 실행하며(`!cancelled()`로 앞 노드 실패와 무관), 노드 선택 입력을 지원한다.
+- **비용 통제가 최우선이다.** 킬 스위치(`UROBOROS_ENABLED`, 기본 꺼짐), 직렬화(`cancel-in-progress: false`), 일감이 없으면 AI를 부르지 않는 결정론적 선별, 노드별 동시 한도·턴 한도·need-human. 스위치를 켜기 전에는 아무 일도 일어나지 않고, 켠 뒤 첫 확인은 `nodes=upstream` 수동 실행(변경이 없으면 비용 0)으로 한다.
+- **스펙 저장소에 워크플로우를 둔다.** 두 저장소(스펙·개발)와 도구를 체크아웃하고, 노드가 요구하는 'base 브랜치 상태·전체 이력'을 만족하도록 이벤트로 실행돼도 기본 브랜치를 체크아웃한다.
+- **현황(`graph status`).** 영상의 진행 현황 대시보드의 핵심만: 사람을 기다리는 것(질문 답변·병합 대기·사람 확인)을 먼저, 그 뒤에 요구사항 상태. 막힌 PR(`need-human`)이 병합 대기(`gate-passed`)로 오인되지 않도록 `need-human`이 우선한다. 실행 요약에 붙는다.

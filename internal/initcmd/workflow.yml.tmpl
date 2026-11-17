@@ -1,0 +1,103 @@
+# uroboros 순환 워크플로우 — `graph init workflow` 로 생성한 파일이다.
+# 노트북 없이 서버에서 돌며 사람의 결정(질문 답변, PR 병합)만 기다린다. 설치·시크릿·킬 스위치는 docs/actions.md 를 본다.
+name: uroboros
+
+on:
+  schedule:
+    - cron: "[[ .Cron ]]"
+  workflow_dispatch:
+    inputs:
+      nodes:
+        description: "실행할 노드(쉼표로 구분, 공백 없이)"
+        default: "[[ .DefaultNodes ]]"
+  # 사람이 결정한 직후 바로 이어지게 한다. 변경이 없으면 AI를 부르지 않으므로 비용이 들지 않는다.
+  issues:
+    types: [closed]
+  pull_request:
+    types: [closed]
+
+# 한 번에 하나의 순환만 돈다(상태 파일·브랜치 충돌 방지). 대기 중인 실행은 최신 하나만 남는다.
+concurrency:
+  group: uroboros
+  cancel-in-progress: false
+
+permissions:
+  contents: read # 실제 쓰기는 UROBOROS_TOKEN 으로 한다
+
+jobs:
+  cycle:
+    # 킬 스위치: 저장소 변수 UROBOROS_ENABLED 가 'true' 일 때만 실행한다(기본 꺼짐). AI 세션은 비용이 든다.
+    if: ${{ vars.UROBOROS_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ secrets.UROBOROS_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      SPEC_REPO: ${{ github.repository }}
+      DEV_REPO: [[ .DevRepo ]]
+      FE_REPO: [[ .FERepo ]]
+      MODEL: ${{ vars.UROBOROS_MODEL }}
+      NODES: ${{ github.event.inputs.nodes || '[[ .DefaultNodes ]]' }}
+    steps:
+      - name: 필수 시크릿 확인
+        run: |
+          missing=0
+          [ -n "$GH_TOKEN" ] || { echo "::error::시크릿 UROBOROS_TOKEN 이 없다(스펙·개발 저장소에 contents·pull-requests·issues 쓰기 권한이 있는 토큰)"; missing=1; }
+          [ -n "$ANTHROPIC_API_KEY" ] || { echo "::error::시크릿 ANTHROPIC_API_KEY 가 없다"; missing=1; }
+          exit $missing
+
+      - name: 스펙 저장소 체크아웃
+        uses: actions/checkout@v4
+        with:
+          path: spec
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          token: ${{ secrets.UROBOROS_TOKEN }}
+      - name: 개발 저장소 체크아웃
+        uses: actions/checkout@v4
+        with:
+          repository: [[ .DevRepo ]]
+          path: dev
+          fetch-depth: 0
+          token: ${{ secrets.UROBOROS_TOKEN }}
+      - name: 도구 체크아웃
+        uses: actions/checkout@v4
+        with:
+          repository: [[ .ToolRepo ]]
+          ref: [[ .ToolRef ]]
+          path: tool
+          token: ${{ secrets.UROBOROS_TOKEN }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tool/go.mod
+      - name: claude CLI 설치
+        run: npm install -g @anthropic-ai/claude-code
+      - name: graph 빌드
+        run: cd tool && go build -o ../graph ./cmd/graph
+      - name: git 사용자 설정
+        run: |
+          git config --global user.name "uroboros-bot"
+          git config --global user.email "uroboros-bot@users.noreply.github.com"
+
+      # 노드는 서로 호출하지 않고 독립적으로 실행한다. 한 노드가 실패해도 나머지는 계속 돈다.
+[[- range .Nodes ]]
+      - name: [[ .Name ]]
+        if: ${{ !cancelled() && contains(format(',{0},', env.NODES), ',[[ .Name ]],') }}
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          echo "### [[ .Name ]]" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          [[ .Command ]] 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=${PIPESTATUS[0]}
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+[[- end ]]
+
+      # 진행 현황: 사람이 이슈와 PR을 일일이 열어 보지 않아도 무엇이 사람을 기다리는지 보여 준다.
+      - name: 현황
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: ./graph status -spec-root spec -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" >> "$GITHUB_STEP_SUMMARY"

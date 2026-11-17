@@ -1,5 +1,7 @@
 // graph는 자율 그래프 주도 개발의 실행 진입점이다.
 //
+//	graph status [-spec-root .] [-spec-repo o/n] [-dev-repo o/n]   파이프라인 현황(사람을 기다리는 것 우선)
+//	graph init workflow -dev-repo o/n [-fe-repo o/n] [-out FILE]   GitHub Actions 순환 워크플로우 생성
 //	graph run upstream [-repo o/n] [-root .] [-plan-dir plan]  기획서 변경을 카탈로그 PR로 반영
 //	graph run spec-drive [-repo owner/name] [-root .]   스펙 저장소에서 spec-drive 한 사이클 실행
 //	graph run dev -spec-root S -dev-root D [-spec-repo o/n] [-dev-repo o/n]   개발 저장소에서 dev 한 사이클 실행
@@ -27,10 +29,12 @@ import (
 	"github.com/pdh9523/uroboros-graph/internal/execx"
 	"github.com/pdh9523/uroboros-graph/internal/github"
 	"github.com/pdh9523/uroboros-graph/internal/gitws"
+	"github.com/pdh9523/uroboros-graph/internal/initcmd"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/dev"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/specdrive"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/upstream"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/verify"
+	"github.com/pdh9523/uroboros-graph/internal/status"
 )
 
 func main() {
@@ -47,10 +51,15 @@ func usage() error {
 }
 
 func run(ctx context.Context, args []string) error {
+	if len(args) >= 1 && args[0] == "status" {
+		return runStatus(ctx, args[1:])
+	}
 	if len(args) < 2 {
 		return usage()
 	}
 	switch args[0] + " " + args[1] {
+	case "init workflow":
+		return initWorkflow(args[2:])
 	case "run upstream":
 		return runUpstream(ctx, args[2:])
 	case "run spec-drive":
@@ -73,6 +82,70 @@ type multi []string
 
 func (m *multi) String() string     { return strings.Join(*m, ",") }
 func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+func runStatus(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	specRoot := fs.String("spec-root", ".", "스펙 저장소 클론 경로(카탈로그를 읽는다)")
+	specRepo := fs.String("spec-repo", "", "스펙 저장소 owner/name (비우면 spec-root의 원격에서 추정)")
+	devRepo := fs.String("dev-repo", "", "개발 저장소 owner/name (비우면 개발 저장소 현황은 생략)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	absSpec, err := filepath.Abs(*specRoot)
+	if err != nil {
+		return err
+	}
+	r := execx.OS{}
+	if *specRepo == "" {
+		if *specRepo, err = inferRepo(ctx, r, absSpec); err != nil {
+			return fmt.Errorf("스펙 저장소를 추정하지 못했다(-spec-repo로 지정): %w", err)
+		}
+	}
+	cat, err := core.Load(filepath.Join(absSpec, specdrive.CatalogFile))
+	if err != nil {
+		return err
+	}
+	sources := []status.NamedSource{{Name: "스펙", Repo: *specRepo, Src: &github.Client{R: r, Repo: *specRepo}}}
+	if *devRepo != "" {
+		sources = append(sources, status.NamedSource{Name: "개발", Repo: *devRepo, Src: &github.Client{R: r, Repo: *devRepo}})
+	}
+	rep, err := status.Build(ctx, cat, sources...)
+	if err != nil {
+		return err
+	}
+	fmt.Print(rep.Markdown())
+	return nil
+}
+
+func initWorkflow(args []string) error {
+	fs := flag.NewFlagSet("init workflow", flag.ContinueOnError)
+	devRepo := fs.String("dev-repo", "", "개발 저장소 owner/name (필수)")
+	feRepo := fs.String("fe-repo", "", "프런트엔드 저장소 owner/name (비우면 API 통합 요청 이슈를 만들지 않는다)")
+	toolRepo := fs.String("tool-repo", "pdh9523/uroboros-graph", "이 도구의 저장소")
+	toolRef := fs.String("tool-ref", "main", "도구의 브랜치·태그(재현성을 위해 태그 고정을 권장)")
+	cron := fs.String("cron", "7 * * * *", "실행 주기(cron)")
+	planDir := fs.String("plan-dir", "plan", "기획서 디렉터리")
+	out := fs.String("out", ".github/workflows/uroboros.yml", "생성할 파일")
+	force := fs.Bool("force", false, "이미 있는 파일을 덮어쓴다")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	y, err := initcmd.Render(initcmd.Params{DevRepo: *devRepo, FERepo: *feRepo, ToolRepo: *toolRepo, ToolRef: *toolRef, Cron: *cron, PlanDir: *planDir})
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(*out); err == nil && !*force {
+		return fmt.Errorf("%s 가 이미 있다(덮어쓰려면 -force)", *out)
+	}
+	if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(*out, []byte(y), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("생성: %s\n저장소 변수 UROBOROS_ENABLED=true 로 켜기 전에는 아무것도 실행되지 않는다(킬 스위치). 시크릿·권한은 docs/actions.md 를 본다.\n", *out)
+	return nil
+}
 
 func runUpstream(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("run upstream", flag.ContinueOnError)
