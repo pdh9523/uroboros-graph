@@ -5,10 +5,12 @@ package status
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/pdh9523/uroboros-graph/internal/core"
+	"github.com/pdh9523/uroboros-graph/internal/execx"
 	"github.com/pdh9523/uroboros-graph/internal/github"
 )
 
@@ -158,4 +160,22 @@ func (r *Report) Markdown() string {
 		}
 	}
 	return b.String()
+}
+
+// LoadCatalog는 가장 최신 카탈로그를 읽는다. 원격 base 브랜치(origin/<base>)의 것을 우선하고,
+// 원격에서 읽을 수 없으면 작업 트리의 파일로 되돌아간다.
+//
+// 로컬 클론은 마지막 병합(예: verify의 승격 PR)을 아직 받지 못했을 수 있다. 한 순환의 마지막 단계에서
+// 현황을 만들면 같은 순환에서 병합된 변경이 빠져 요구사항 상태가 한 틱씩 늦어진다.
+// 읽기 전용이라 작업 트리·브랜치는 건드리지 않는다.
+func LoadCatalog(ctx context.Context, r execx.Runner, root, base string) (*core.Catalog, error) {
+	if _, err := execx.Ok(r.Run(ctx, execx.Cmd{Dir: root, Name: "git", Args: []string{"fetch", "--quiet", "origin", base}})); err == nil {
+		res, err := execx.Ok(r.Run(ctx, execx.Cmd{Dir: root, Name: "git", Args: []string{"show", "origin/" + base + ":catalog.json"}}))
+		if err == nil {
+			if c, perr := core.Parse([]byte(res.Stdout)); perr == nil {
+				return c, nil
+			}
+		}
+	}
+	return core.Load(filepath.Join(root, "catalog.json"))
 }

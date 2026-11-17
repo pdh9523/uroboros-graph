@@ -88,6 +88,7 @@ func runStatus(ctx context.Context, args []string) error {
 	specRoot := fs.String("spec-root", ".", "스펙 저장소 클론 경로(카탈로그를 읽는다)")
 	specRepo := fs.String("spec-repo", "", "스펙 저장소 owner/name (비우면 spec-root의 원격에서 추정)")
 	devRepo := fs.String("dev-repo", "", "개발 저장소 owner/name (비우면 개발 저장소 현황은 생략)")
+	specBase := fs.String("spec-base", "main", "스펙 저장소 기준 브랜치(카탈로그를 origin/<base>에서 읽는다)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -101,7 +102,7 @@ func runStatus(ctx context.Context, args []string) error {
 			return fmt.Errorf("스펙 저장소를 추정하지 못했다(-spec-repo로 지정): %w", err)
 		}
 	}
-	cat, err := core.Load(filepath.Join(absSpec, specdrive.CatalogFile))
+	cat, err := status.LoadCatalog(ctx, r, absSpec, *specBase)
 	if err != nil {
 		return err
 	}
