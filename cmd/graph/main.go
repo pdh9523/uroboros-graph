@@ -1,5 +1,6 @@
 // graph는 자율 그래프 주도 개발의 실행 진입점이다.
 //
+//	graph run upstream [-repo o/n] [-root .] [-plan-dir plan]  기획서 변경을 카탈로그 PR로 반영
 //	graph run spec-drive [-repo owner/name] [-root .]   스펙 저장소에서 spec-drive 한 사이클 실행
 //	graph run dev -spec-root S -dev-root D [-spec-repo o/n] [-dev-repo o/n]   개발 저장소에서 dev 한 사이클 실행
 //	graph run verify -spec-root S -dev-root D [-fe-repo o/n]   배포된 구현을 E2E로 검증하고 승격·버그 티켓
@@ -28,6 +29,7 @@ import (
 	"github.com/pdh9523/uroboros-graph/internal/gitws"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/dev"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/specdrive"
+	"github.com/pdh9523/uroboros-graph/internal/nodes/upstream"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/verify"
 )
 
@@ -49,6 +51,8 @@ func run(ctx context.Context, args []string) error {
 		return usage()
 	}
 	switch args[0] + " " + args[1] {
+	case "run upstream":
+		return runUpstream(ctx, args[2:])
 	case "run spec-drive":
 		return runSpecDrive(ctx, args[2:])
 	case "run dev":
@@ -69,6 +73,55 @@ type multi []string
 
 func (m *multi) String() string     { return strings.Join(*m, ",") }
 func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+func runUpstream(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("run upstream", flag.ContinueOnError)
+	root := fs.String("root", ".", "스펙 저장소 클론 경로(병합 대상 브랜치 상태여야 한다)")
+	repo := fs.String("repo", "", "owner/name (비우면 root의 원격에서 추정)")
+	base := fs.String("base", "main", "병합 대상 브랜치")
+	planDir := fs.String("plan-dir", upstream.DefaultPlanDir, "기획서(화면 단위 .md)가 있는 디렉터리(root 기준)")
+	maxTurns := fs.Int("max-turns", 100, "제안·재작업 세션 턴 한도")
+	reviewTurns := fs.Int("review-max-turns", 30, "리뷰 세션 턴 한도")
+	timeout := fs.Duration("session-timeout", 45*time.Minute, "세션 최대 실행 시간")
+	model := fs.String("model", "", "세션 모델(비우면 기본값)")
+	var pluginDirs multi
+	fs.Var(&pluginDirs, "plugin-dir", "세션에 로드할 플러그인 경로(반복 가능)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	absRoot, err := filepath.Abs(*root)
+	if err != nil {
+		return err
+	}
+	r := execx.OS{}
+	if *repo == "" {
+		if *repo, err = inferRepo(ctx, r, absRoot); err != nil {
+			return fmt.Errorf("저장소를 추정하지 못했다(-repo로 지정): %w", err)
+		}
+	}
+	if err := syncRoot(ctx, r, absRoot, *base); err != nil {
+		return err
+	}
+
+	hub := &github.Client{R: r, Repo: *repo}
+	node := &upstream.Node{
+		Cfg: upstream.Config{Root: absRoot, PlanDir: *planDir, Base: *base, MaxTurns: *maxTurns, ReviewMaxTurns: *reviewTurns,
+			SessionTimeout: *timeout, Model: *model, PluginDirs: pluginDirs},
+		Hub:   hub,
+		AI:    &ai.Runner{R: r},
+		WS:    &gitws.Worktrees{R: r, Repo: absRoot, Base: *base},
+		Draft: &ai.DraftSyncer{R: r, PRs: hub},
+	}
+	fmt.Printf("upstream 시작: %s (root=%s, 기획서=%s/)\n", *repo, absRoot, *planDir)
+	rep, err := node.Run(ctx)
+	for _, a := range rep.Actions {
+		fmt.Println(" •", a)
+	}
+	if len(rep.Actions) == 0 {
+		fmt.Println(" • 할 일 없음")
+	}
+	return err
+}
 
 func runSpecDrive(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("run spec-drive", flag.ContinueOnError)

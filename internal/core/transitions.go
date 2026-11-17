@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // ErrTransition은 허용되지 않은 전이(게이트 거부)를 나타낸다.
@@ -124,6 +125,47 @@ func (c *Catalog) SetDependsOn(id string, deps []string) error {
 	if err := c.validate(); err != nil { // 미존재 선행·순환 검사
 		r.DependsOn = prev
 		return err
+	}
+	return nil
+}
+
+// Dependents는 id에 의존하는 폐기되지 않은 요구사항 ID(정렬됨)다.
+// 선행 요구사항이 강등·폐기되면 이들이 의존하던 계약이 바뀌므로 함께 처리해야 한다.
+func (c *Catalog) Dependents(id string) []string {
+	var out []string
+	for _, r := range c.Requirements {
+		if r.Status == Deprecated {
+			continue
+		}
+		for _, d := range r.DependsOn {
+			if d == id {
+				out = append(out, r.ID)
+				break
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// UpdateRequirement는 상태가 아닌 메타데이터(제목, 우선순위, 근거 기획서)를 바꾼다. nil인 필드는 그대로 둔다.
+// 상태 전이는 Transition만 한다. 폐기된 요구사항은 수정할 수 없다.
+func (c *Catalog) UpdateRequirement(id string, title *string, priority *int, sources *[]string) error {
+	r := c.find(id)
+	if r == nil {
+		return fmt.Errorf("요구사항 없음: %s", id)
+	}
+	if r.Status == Deprecated {
+		return fmt.Errorf("%w: 폐기된 요구사항은 수정할 수 없다: %s", ErrTransition, id)
+	}
+	if title != nil {
+		r.Title = *title
+	}
+	if priority != nil {
+		r.Priority = *priority
+	}
+	if sources != nil {
+		r.Sources = append([]string{}, *sources...)
 	}
 	return nil
 }

@@ -259,3 +259,47 @@ func TestSetDependsOnOnlyBeforeConfirmation(t *testing.T) {
 		t.Errorf("재확정 필요 상태에서는 가능해야 함: %v", err)
 	}
 }
+
+func TestDependents(t *testing.T) {
+	c := newCat(t, Requirement{ID: "A"}, Requirement{ID: "B", DependsOn: []string{"A"}}, Requirement{ID: "C", DependsOn: []string{"A", "B"}}, Requirement{ID: "D"})
+	if got := c.Dependents("A"); !reflect.DeepEqual(got, []string{"B", "C"}) {
+		t.Errorf("A의 후속: %v", got)
+	}
+	if got := c.Dependents("D"); len(got) != 0 {
+		t.Errorf("후속이 없어야 함: %v", got)
+	}
+	// 폐기된 요구사항은 후속으로 세지 않는다.
+	if err := c.Transition("B", Deprecated, Upstream, Human); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Dependents("A"); !reflect.DeepEqual(got, []string{"C"}) {
+		t.Errorf("폐기된 B는 제외: %v", got)
+	}
+}
+
+func TestUpdateRequirementOnlyTouchesMetadata(t *testing.T) {
+	c := newCat(t, Requirement{ID: "A", Title: "옛 제목", Priority: 5, Sources: []string{"a.md"}})
+	title, prio, src := "새 제목", 1, []string{"a.md", "b.md"}
+	if err := c.UpdateRequirement("A", &title, &prio, &src); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := c.Get("A")
+	if r.Title != "새 제목" || r.Priority != 1 || len(r.Sources) != 2 || r.Status != Registered {
+		t.Errorf("%+v", r)
+	}
+	if err := c.UpdateRequirement("A", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r2, _ := c.Get("A"); r2.Title != "새 제목" || r2.Priority != 1 {
+		t.Error("nil 필드는 그대로여야 함")
+	}
+	if err := c.UpdateRequirement("없음", &title, nil, nil); err == nil {
+		t.Error("없는 요구사항")
+	}
+	if err := c.Transition("A", Deprecated, Upstream, Human); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.UpdateRequirement("A", &title, nil, nil); !errors.Is(err, ErrTransition) {
+		t.Errorf("폐기된 요구사항 수정 거부: %v", err)
+	}
+}
