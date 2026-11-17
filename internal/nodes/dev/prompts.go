@@ -18,7 +18,8 @@ func specPaths(id string) string {
 		snapshotFile(path.Join(specDir(id), "acceptance.md")),
 		snapshotFile(path.Join(specDir(id), "e2e")),
 		snapshotFile(path.Join(specDir(id), "decisions.md")),
-		snapshotFile("CONVENTIONS.md"))
+		snapshotFile("CONVENTIONS.md")) +
+		fmt.Sprintf("\n- %s/ (근거 기획서 원문, 읽기 전용)", snapshotFile("plan"))
 }
 
 func renderReq(r core.Requirement, ticket int) string {
@@ -26,6 +27,7 @@ func renderReq(r core.Requirement, ticket int) string {
 }
 
 const rules = `## 규칙
+- **근거의 우선순위: 기획서 원문 > 스펙(계약·인수 조건) > 사람의 이전 답변.** 스펙이 기획서와 어긋나면 스펙 결함이다. 반대로 사람의 이전 답변이 현재 기획서와 어긋나면(기획서가 그 뒤에 바뀐 것) 답변이 낡은 것이므로 질문하지 않는다. 어긋남이 의심되면 질문하기 전에 ` + SnapshotDir + `/plan/ 의 기획서로 직접 확인한다.
 - 스펙(` + SnapshotDir + `)은 읽기 전용이다. 고쳐도 반영되지 않는다. 계약과 인수 조건을 만족하는 구현이 목표다.
 - 스펙에 없는 기능이나 동작을 추가하지 않는다. 스펙에 없는 부분의 내부 설계(패키지 구조, 자료구조, 라이브러리 선택)는 네가 정하며 질문하지 않는다.
 - ` + SnapshotDir + `의 E2E 테스트는 스펙 저장소 소유다. 구현 저장소에 복사해 고치지 않는다. 서버를 띄워 환경변수 BASE_URL로 실행해 검증하는 것은 좋다.

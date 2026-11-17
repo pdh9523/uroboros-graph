@@ -301,3 +301,14 @@ func TestRenderAnswersSeparatesOwnAndOthers(t *testing.T) {
 		t.Errorf("참고 절이 불필요하게 생김:\n%s", o)
 	}
 }
+
+func TestAnswersCarryTheStalenessNoteOnlyWhenThereAreAnswers(t *testing.T) {
+	r := core.Requirement{ID: "A"}
+	with := renderAnswers(r, []QA{{Req: "A", Question: "q", Answers: []string{"기본값은 15분"}}})
+	if !strings.Contains(with, "현재 기획서가 우선") || !strings.Contains(with, "스펙 결함으로 질문하지 않는다") {
+		t.Errorf("답변이 있으면 시점 전제와 우선순위를 알려야 함:\n%s", with)
+	}
+	if without := renderAnswers(r, nil); strings.Contains(without, "현재 기획서가 우선") {
+		t.Error("답변이 없으면 안내가 불필요")
+	}
+}

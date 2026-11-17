@@ -9,6 +9,9 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strings"
+
+	"github.com/pdh9523/uroboros-graph/internal/core"
 )
 
 func specDir(id string) string { return path.Join("specs", id) }
@@ -64,9 +67,43 @@ func Snapshot(specRoot, worktree, id string) error {
 		return err
 	}
 	if b, err := os.ReadFile(filepath.Join(specRoot, "CONVENTIONS.md")); err == nil {
-		return os.WriteFile(filepath.Join(dst, "CONVENTIONS.md"), b, 0o644)
+		if err := os.WriteFile(filepath.Join(dst, "CONVENTIONS.md"), b, 0o644); err != nil {
+			return err
+		}
 	} else if !os.IsNotExist(err) {
 		return err
+	}
+	return snapshotPlans(specRoot, dst, id)
+}
+
+// snapshotPlans는 요구사항의 근거 기획서를 같은 상대 경로로 스냅샷에 복사한다(읽기 전용).
+// 세션이 스펙과 사람의 이전 답변이 어긋나 보일 때 기획서 원문으로 직접 확인할 수 있어야 한다.
+// 카탈로그가 없거나 근거 파일이 없으면 건너뛴다(스펙 스냅샷 자체는 이미 만들어졌다).
+func snapshotPlans(specRoot, dst, id string) error {
+	cat, err := core.Load(filepath.Join(specRoot, "catalog.json"))
+	if err != nil {
+		return nil
+	}
+	r, ok := cat.Get(id)
+	if !ok {
+		return nil
+	}
+	for _, src := range r.Sources {
+		rel := filepath.FromSlash(src)
+		if filepath.IsAbs(rel) || strings.HasPrefix(filepath.ToSlash(filepath.Clean(rel)), "../") {
+			continue // 저장소 밖을 가리키는 근거는 복사하지 않는다
+		}
+		b, err := os.ReadFile(filepath.Join(specRoot, rel))
+		if err != nil {
+			continue
+		}
+		target := filepath.Join(dst, rel)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(target, b, 0o644); err != nil {
+			return err
+		}
 	}
 	return nil
 }

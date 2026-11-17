@@ -862,3 +862,25 @@ func TestLeftoverBranchIsClearedBeforeCheckout(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptTellsSessionToTrustCurrentPlanOverStaleAnswers(t *testing.T) {
+	e := newEnv(t, []string{"A"})
+	e.ticket(5, "A", "OPEN")
+	e.spec.closed = []github.Issue{{Number: 3, Title: "[질문] A: 잠금", State: "CLOSED", Labels: []string{github.LabelQuestion, "req:A"}}}
+	e.spec.cmts[3] = []string{"기본값은 기획서대로 15분"}
+	e.ai.handler = func(ai.Session) ai.Result { return completed("") }
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	p := e.ai.sessions[0].Prompt
+	for _, frag := range []string{
+		".uroboros/spec/plan/", // 기획서 원문 경로
+		"기획서 원문 > 스펙(계약·인수 조건) > 사람의 이전 답변", // 우선순위
+		"현재 기획서가 우선", // 낡은 답변 처리
+		"기획서 원문 > 스펙",
+	} {
+		if !strings.Contains(p, frag) {
+			t.Errorf("프롬프트에 %q 없음", frag)
+		}
+	}
+}

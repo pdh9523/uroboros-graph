@@ -150,3 +150,61 @@ func TestBranchHelpers(t *testing.T) {
 		}
 	}
 }
+
+func writeCatalogWithSources(t *testing.T, root, id string, sources []string) {
+	t.Helper()
+	c := core.NewCatalog()
+	if err := c.Register(core.Requirement{ID: id, Title: "t", Sources: sources}, core.Upstream, core.Human); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Save(filepath.Join(root, "catalog.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 세션이 스펙과 사람의 이전 답변이 어긋나 보일 때 기획서 원문으로 직접 확인할 수 있어야 한다.
+// (실제 실행에서 구현 세션이 "plan/login.md가 이 저장소에 없어 확인할 수 없다"며 스펙 결함으로 질문했다)
+func TestSnapshotIncludesSourcePlans(t *testing.T) {
+	root, wt := t.TempDir(), t.TempDir()
+	writeSpec(t, root, "X", baseSpec)
+	writeSpec(t, root, "Y", map[string]string{"contract.md": "다른"})
+	os.MkdirAll(filepath.Join(root, "plan"), 0o755)
+	os.WriteFile(filepath.Join(root, "plan", "x.md"), []byte("X의 기획서"), 0o644)
+	os.WriteFile(filepath.Join(root, "plan", "y.md"), []byte("Y의 기획서"), 0o644) // 다른 요구사항의 근거 — 복사되면 안 된다
+	writeCatalogWithSources(t, root, "X", []string{"plan/x.md", "plan/없음.md", "../밖.md"})
+
+	if err := Snapshot(root, wt, "X"); err != nil {
+		t.Fatal(err)
+	}
+	read := func(rel string) string {
+		b, err := os.ReadFile(filepath.Join(wt, ".uroboros", "spec", filepath.FromSlash(rel)))
+		if err != nil {
+			return "<없음>"
+		}
+		return string(b)
+	}
+	if read("plan/x.md") != "X의 기획서" {
+		t.Error("근거 기획서가 같은 상대 경로로 복사돼야 함")
+	}
+	if read("plan/y.md") != "<없음>" {
+		t.Error("다른 요구사항의 기획서가 복사됨")
+	}
+	if _, err := os.Stat(filepath.Join(wt, ".uroboros", "밖.md")); !os.IsNotExist(err) {
+		t.Error("저장소 밖을 가리키는 근거는 복사하면 안 됨")
+	}
+	// 스냅샷 전체가 커밋되지 않도록 .gitignore가 있다(기획서도 포함).
+	if b, _ := os.ReadFile(filepath.Join(wt, ".uroboros", ".gitignore")); strings.TrimSpace(string(b)) != "*" {
+		t.Error(".gitignore")
+	}
+}
+
+func TestSnapshotWithoutCatalogStillWorks(t *testing.T) {
+	root, wt := t.TempDir(), t.TempDir()
+	writeSpec(t, root, "X", baseSpec) // 카탈로그 없음
+	if err := Snapshot(root, wt, "X"); err != nil {
+		t.Fatalf("카탈로그가 없어도 스펙 스냅샷은 만들어져야 함: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wt, ".uroboros", "spec", "specs", "X", "contract.md")); err != nil {
+		t.Error("스펙이 복사돼야 함")
+	}
+}
