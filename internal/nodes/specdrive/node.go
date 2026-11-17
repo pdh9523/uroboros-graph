@@ -173,6 +173,15 @@ func (n *Node) Run(ctx context.Context) (*Report, error) {
 
 // start는 새 요구사항의 spec PR을 열고 작성 세션을 돌린다.
 func (n *Node) start(ctx context.Context, r core.Requirement, rep *Report) error {
+	if bc, ok := n.WS.(BranchCleaner); ok {
+		cleared, err := ClearMergedLeftover(ctx, bc, n.Hub, Branch(r.ID))
+		if err != nil {
+			return err
+		}
+		if cleared {
+			rep.add("%s: 병합 후 남은 옛 브랜치 %s 정리", r.ID, Branch(r.ID))
+		}
+	}
 	dir, _, cleanup, err := n.WS.Checkout(ctx, Branch(r.ID))
 	if err != nil {
 		return err

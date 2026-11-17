@@ -310,6 +310,15 @@ func (n *Node) start(ctx context.Context, r core.Requirement, t github.Issue, re
 	if err != nil {
 		return err
 	}
+	if bc, ok := n.WS.(specdrive.BranchCleaner); ok {
+		cleared, err := specdrive.ClearMergedLeftover(ctx, bc, n.Dev, Branch(r.ID))
+		if err != nil {
+			return err
+		}
+		if cleared {
+			add(rep, "%s: 병합 후 남은 옛 브랜치 %s 정리", r.ID, Branch(r.ID))
+		}
+	}
 	dir, _, cleanup, err := n.WS.Checkout(ctx, Branch(r.ID))
 	if err != nil {
 		return err

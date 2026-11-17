@@ -190,3 +190,81 @@ func TestAncestry(t *testing.T) {
 		t.Error("없는 커밋은 false가 아니라 오류여야 함(배포 대기로 오인하면 영원히 검증이 안 된다)")
 	}
 }
+
+func TestRemoteTipAndDeleteRemote(t *testing.T) {
+	origin, repo := setup(t)
+	w := &Worktrees{R: execx.OS{}, Repo: repo, Base: "main", Dir: t.TempDir()}
+	ctx := context.Background()
+
+	if tip, err := w.RemoteTip(ctx, "spec/A"); err != nil || tip != "" {
+		t.Fatalf("없는 브랜치는 빈 문자열: %q %v", tip, err)
+	}
+	dir, _, cleanup, err := w.Checkout(ctx, "spec/A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "a.md"), []byte("a"), 0o644)
+	sh(t, dir, "add", "-A")
+	sh(t, dir, "commit", "-q", "-m", "a")
+	sh(t, dir, "push", "-q", "-u", "origin", "spec/A")
+	want := sh(t, dir, "rev-parse", "HEAD")
+	cleanup()
+
+	if tip, err := w.RemoteTip(ctx, "spec/A"); err != nil || tip != want {
+		t.Fatalf("원격 끝 커밋: %q %v, 기대 %q", tip, err, want)
+	}
+	// 접두가 같은 다른 브랜치와 혼동하지 않는다.
+	if tip, _ := w.RemoteTip(ctx, "spec/"); tip != "" {
+		t.Errorf("정확히 일치하는 브랜치만: %q", tip)
+	}
+	if err := w.DeleteRemote(ctx, "spec/A"); err != nil {
+		t.Fatal(err)
+	}
+	if out := sh(t, origin, "branch", "--list", "spec/A"); out != "" {
+		t.Errorf("원격 브랜치가 삭제되지 않음: %q", out)
+	}
+	if tip, _ := w.RemoteTip(ctx, "spec/A"); tip != "" {
+		t.Error("삭제 후에도 조회됨")
+	}
+}
+
+// 병합된 PR의 브랜치가 지워지지 않고 남아 있을 때, 정리 후 다시 체크아웃하면 옛 커밋이 아니라 최신 main에서 새로 시작한다.
+func TestCheckoutAfterClearingLeftoverStartsFromBase(t *testing.T) {
+	_, repo := setup(t)
+	ctx := context.Background()
+	w := &Worktrees{R: execx.OS{}, Repo: repo, Base: "main", Dir: t.TempDir()}
+
+	dir, _, cleanup, err := w.Checkout(ctx, "spec/A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "catalog.json"), []byte(`{"옛":"작업"}`), 0o644)
+	sh(t, dir, "add", "-A")
+	sh(t, dir, "commit", "-q", "-m", "옛 작업")
+	sh(t, dir, "push", "-q", "-u", "origin", "spec/A")
+	cleanup()
+
+	// main이 같은 파일을 다르게 바꾼다(옛 브랜치를 이어받으면 충돌하는 상황).
+	os.WriteFile(filepath.Join(repo, "catalog.json"), []byte(`{"새":"main"}`), 0o644)
+	sh(t, repo, "add", "-A")
+	sh(t, repo, "commit", "-q", "-m", "main 변경")
+	sh(t, repo, "push", "-q", "origin", "main")
+
+	if _, _, _, err := w.Checkout(ctx, "spec/A"); err == nil {
+		t.Fatal("정리하지 않으면 충돌해야 함(이 테스트의 전제)")
+	}
+	if err := w.DeleteRemote(ctx, "spec/A"); err != nil {
+		t.Fatal(err)
+	}
+	dir2, existing, cleanup2, err := w.Checkout(ctx, "spec/A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup2()
+	if existing {
+		t.Error("정리 후에는 새 브랜치여야 함")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir2, "catalog.json")); string(b) != `{"새":"main"}` {
+		t.Errorf("최신 main에서 시작해야 함: %q", b)
+	}
+}

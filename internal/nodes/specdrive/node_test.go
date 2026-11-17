@@ -18,6 +18,7 @@ import (
 type fakeHub struct {
 	open, closed []github.Issue
 	prs          []github.PR
+	mergedPRs    []github.PR
 	prComments   map[int][]string
 	issueCmts    map[int][]string
 
@@ -55,7 +56,12 @@ func (h *fakeHub) ListIssues(_ context.Context, state string, labels ...string) 
 	}
 	return out, nil
 }
-func (h *fakeHub) ListPRs(context.Context, string) ([]github.PR, error) { return h.prs, nil }
+func (h *fakeHub) ListPRs(_ context.Context, state string) ([]github.PR, error) {
+	if state == "merged" {
+		return h.mergedPRs, nil
+	}
+	return h.prs, nil
+}
 func (h *fakeHub) CreateIssue(_ context.Context, title, body string, labels ...string) (string, error) {
 	h.createdIssues = append(h.createdIssues, createdIssue{title, body, labels})
 	return fmt.Sprintf("https://x/issues/%d", 100+len(h.createdIssues)), nil
@@ -629,4 +635,56 @@ func contains(s []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// 병합된 PR의 브랜치가 지워지지 않고 남아 있으면, 새 작업을 시작하기 전에(체크아웃보다 먼저) 정리해야 한다.
+// 정리하지 않으면 옛 커밋을 '진행 중인 작업'으로 이어받아 main과 충돌한다(실제 실행에서 발생).
+type cleanerWS struct {
+	*fakeWS
+	tip    string
+	events *[]string
+}
+
+func (w *cleanerWS) RemoteTip(context.Context, string) (string, error) { return w.tip, nil }
+func (w *cleanerWS) DeleteRemote(_ context.Context, b string) error {
+	*w.events = append(*w.events, "delete "+b)
+	return nil
+}
+func (w *cleanerWS) Checkout(ctx context.Context, b string) (string, bool, func(), error) {
+	*w.events = append(*w.events, "checkout "+b)
+	return w.fakeWS.Checkout(ctx, b)
+}
+
+func TestLeftoverBranchIsClearedBeforeCheckout(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tip         string
+		wantCleared bool
+	}{
+		"병합된 PR head와 같은 남은 브랜치": {"c1", true},
+		"병합 뒤 새 커밋이 붙은 브랜치":      {"c9", false},
+	} {
+		e := newEnv(t, core.Requirement{ID: "A", Title: "로그인"})
+		var events []string
+		e.node.WS = &cleanerWS{fakeWS: e.ws, tip: tc.tip, events: &events}
+		e.hub.mergedPRs = []github.PR{{Head: "spec/A", SHA: "c1", Number: 1}}
+		e.ai.handler = func(s ai.Session) ai.Result { writeFiles(t, s.Dir, "A"); return completed("") }
+		rep, err := e.run()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		joinedEvents := strings.Join(events, ",")
+		if tc.wantCleared {
+			if !strings.HasPrefix(joinedEvents, "delete spec/A,checkout spec/A") {
+				t.Errorf("%s: 정리가 체크아웃보다 먼저여야 함: %s", name, joinedEvents)
+			}
+			if !strings.Contains(strings.Join(rep.Actions, "\n"), "옛 브랜치") {
+				t.Errorf("%s: 정리를 리포트에 남겨야 함: %v", name, rep.Actions)
+			}
+		} else if strings.Contains(joinedEvents, "delete") {
+			t.Errorf("%s: 새 커밋이 있는 브랜치를 지우면 사람의 작업을 잃는다: %s", name, joinedEvents)
+		}
+		if !strings.Contains(joinedEvents, "checkout spec/A") {
+			t.Errorf("%s: 체크아웃은 항상 진행돼야 함: %s", name, joinedEvents)
+		}
+	}
 }

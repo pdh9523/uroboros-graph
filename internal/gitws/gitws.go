@@ -99,3 +99,26 @@ func (a *Ancestry) IsAncestor(ctx context.Context, ancestor, descendant string) 
 	}
 	return false, fmt.Errorf("커밋 선후 확인 실패(%s, %s): %s", ancestor, descendant, strings.TrimSpace(res.Stderr))
 }
+
+// RemoteTip은 원격 브랜치의 끝 커밋이다. 원격에 없으면 빈 문자열이다.
+func (w *Worktrees) RemoteTip(ctx context.Context, branch string) (string, error) {
+	res, err := w.R.Run(ctx, execx.Cmd{Dir: w.Repo, Name: "git", Args: []string{"ls-remote", "--heads", "origin", branch}})
+	if err != nil {
+		return "", err
+	}
+	if res.ExitCode != 0 {
+		return "", fmt.Errorf("원격 브랜치 조회 실패: %s", strings.TrimSpace(res.Stderr))
+	}
+	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[1] == "refs/heads/"+branch {
+			return f[0], nil
+		}
+	}
+	return "", nil
+}
+
+// DeleteRemote는 원격 브랜치를 삭제한다. 병합이 끝난 PR의 남은 브랜치를 정리할 때만 쓴다.
+func (w *Worktrees) DeleteRemote(ctx context.Context, branch string) error {
+	_, err := execx.Ok(w.R.Run(ctx, execx.Cmd{Dir: w.Repo, Name: "git", Args: []string{"push", "origin", "--delete", branch}}))
+	return err
+}

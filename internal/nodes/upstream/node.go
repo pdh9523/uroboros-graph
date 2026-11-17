@@ -149,6 +149,15 @@ func (n *Node) Run(ctx context.Context) (*Report, error) {
 }
 
 func (n *Node) start(ctx context.Context, cat *core.Catalog, changes core.SourceChanges, rep *Report) error {
+	if bc, ok := n.WS.(specdrive.BranchCleaner); ok {
+		cleared, err := specdrive.ClearMergedLeftover(ctx, bc, n.Hub, Branch)
+		if err != nil {
+			return err
+		}
+		if cleared {
+			add(rep, "병합 후 남은 옛 브랜치 %s 정리", Branch)
+		}
+	}
 	dir, _, cleanup, err := n.WS.Checkout(ctx, Branch)
 	if err != nil {
 		return err
