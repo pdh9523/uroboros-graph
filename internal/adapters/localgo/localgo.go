@@ -7,6 +7,7 @@ package localgo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -171,7 +172,8 @@ func (d *Deployer) Deploy(ctx context.Context, rev string) (verify.Deployment, e
 
 	build := v.subAll(cfg.Build)
 	if res, err := execx.Ok(d.R.Run(ctx, execx.Cmd{Dir: src, Name: build[0], Args: build[1:]})); err != nil {
-		return fail(fmt.Errorf("빌드 실패: %w\n%s", err, strings.TrimSpace(res.Stdout+res.Stderr)))
+		// 리비전 자체가 빌드되지 않는다 — 환경 문제가 아니라 제품 결함이다.
+		return fail(&verify.RevisionError{Phase: "빌드", Output: strings.TrimSpace(res.Stdout + res.Stderr)})
 	}
 
 	run := v.subAll(cfg.Run)
@@ -192,7 +194,13 @@ func (d *Deployer) Deploy(ctx context.Context, rev string) (verify.Deployment, e
 
 	if err := waitHealthy(ctx, v.baseURL+cfg.HealthPath, startTimeout, exited); err != nil {
 		logb, _ := os.ReadFile(filepath.Join(tmp, "server.log"))
-		return fail(fmt.Errorf("%w\n--- 서버 로그 ---\n%s", err, strings.TrimSpace(string(logb))))
+		logs := strings.TrimSpace(string(logb))
+		if errors.Is(err, errServerExited) {
+			// 상태 확인 전에 스스로 종료했다(시드 파싱 실패, 패닉 등) — 제품 결함이다.
+			return fail(&verify.RevisionError{Phase: "기동", Output: logs})
+		}
+		// 시간 초과·취소는 느린 환경일 수도 있어 인프라 문제로 둔다.
+		return fail(fmt.Errorf("%w\n--- 서버 로그 ---\n%s", err, logs))
 	}
 
 	env := map[string]string{"BASE_URL": v.baseURL}
@@ -202,13 +210,15 @@ func (d *Deployer) Deploy(ctx context.Context, rev string) (verify.Deployment, e
 	return verify.Deployment{Revision: rev, Env: env, Stop: cleanup}, nil
 }
 
+var errServerExited = errors.New("서버가 상태 확인 전에 종료됨")
+
 func waitHealthy(ctx context.Context, url string, timeout time.Duration, exited <-chan struct{}) error {
 	deadline := time.Now().Add(timeout)
 	client := &http.Client{Timeout: 2 * time.Second}
 	for time.Now().Before(deadline) {
 		select {
 		case <-exited:
-			return fmt.Errorf("서버가 상태 확인 전에 종료됨")
+			return errServerExited
 		case <-ctx.Done():
 			return ctx.Err()
 		default:

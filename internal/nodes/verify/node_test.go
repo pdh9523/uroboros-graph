@@ -440,6 +440,43 @@ func TestFailureStillFilesBugTicketWhenAnalysisFails(t *testing.T) {
 	}
 }
 
+// 배포 리비전 자체가 빌드·기동되지 않으면 제품 결함이다. 오류만 반복 보고하면 아무도 고치지 않는다.
+func TestRevisionThatDoesNotBuildOrStartFilesBugTicket(t *testing.T) {
+	for phase, output := range map[string]string{
+		"빌드": "internal/login/session.go:37:9: declared and not used: v",
+		"기동": "panic: SEED_ACCOUNTS 파싱 실패",
+	} {
+		e := newEnv(t, "A")
+		e.deployer.deployErr = &RevisionError{Phase: phase, Output: output}
+		rep, err := e.run()
+		if err != nil {
+			t.Fatalf("%s: 제품 결함은 오류가 아니라 버그 티켓으로 처리돼야 함: %v", phase, err)
+		}
+		if len(e.dev.created) != 1 {
+			t.Fatalf("%s: 버그 티켓 1개: %+v", phase, e.dev.created)
+		}
+		b := e.dev.created[0]
+		if !strings.Contains(b.Title, "리비전 "+phase+" 실패") || !has(b.Labels, dev.LabelBug) || !strings.Contains(b.Body, output) {
+			t.Errorf("%s: 버그 티켓: %+v", phase, b)
+		}
+		if h, ok := dev.TicketSpecHash(b.Body); !ok || h != e.hash("A") {
+			t.Errorf("%s: 스펙 해시 마커가 있어야 함", phase)
+		}
+		if len(e.e2e.calls) != 0 || len(e.spec.merged) != 0 {
+			t.Errorf("%s: E2E를 돌리거나 승격하면 안 됨", phase)
+		}
+		if !strings.Contains(joined(rep), "버그로 처리") {
+			t.Errorf("%s: 리포트: %v", phase, rep.Actions)
+		}
+		// 다음 사이클: 버그 티켓이 열려 있으므로 같은 실패로 티켓을 또 만들지 않는다.
+		e.dev.tickets = append(e.dev.tickets, github.Issue{Number: 70, State: "OPEN", Labels: []string{dev.LabelTicket, dev.LabelBug, "req:A"}})
+		before := len(e.dev.created)
+		if _, err := e.run(); err != nil || len(e.dev.created) != before {
+			t.Errorf("%s: 열린 버그 티켓이 있는데 또 발행함", phase)
+		}
+	}
+}
+
 func TestMultipleFailuresTitleSummarizes(t *testing.T) {
 	if got := failureTitle(Analysis{}, []string{"TestA", "TestB", "TestC"}); got != "TestA 외 2건 실패" {
 		t.Errorf("%q", got)

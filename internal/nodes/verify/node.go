@@ -32,6 +32,18 @@ type Deployment struct {
 	Stop func()
 }
 
+// RevisionError는 배포 어댑터가 '이 리비전 자체'가 빌드되지 않거나 기동 직후 종료한다고 판단한 오류다.
+// 포트·디스크·네트워크 같은 인프라 문제와 달리 이것은 제품 결함이다. 이런 리비전을 그대로 두면
+// 매 사이클 같은 오류만 반복되고 아무도 고치지 않으므로, 버그 티켓으로 발행해 dev 노드가 고치게 한다.
+type RevisionError struct {
+	Phase  string // "빌드" 또는 "기동"
+	Output string // 컴파일러 출력 또는 서버 로그
+}
+
+func (e *RevisionError) Error() string {
+	return fmt.Sprintf("리비전 %s 실패: %s", e.Phase, tail(e.Output, 600))
+}
+
 // Deployer는 프로젝트별 배포 어댑터다.
 type Deployer interface {
 	// Deployed는 지금 '배포된' 개발 저장소 리비전이다. 구현 병합 커밋이 이 리비전에 포함돼야 검증한다.
@@ -231,6 +243,12 @@ func short(sha string) string {
 // verify는 배포된 리비전에 대해 E2E를 돌려 통과·실패를 처리한다.
 func (n *Node) verify(ctx context.Context, c candidate, deployed string, rep *Report) error {
 	dep, err := n.Deploy.Deploy(ctx, deployed)
+	var rerr *RevisionError
+	if errors.As(err, &rerr) {
+		// 리비전 자체가 빌드·기동되지 않는다. E2E는 돌릴 수 없지만 제품 결함이므로 버그 티켓을 발행한다.
+		add(rep, "%s: 리비전 %s 이 %s되지 않음 — 버그로 처리", c.Req.ID, short(deployed), rerr.Phase)
+		return n.fail(ctx, c, deployed, E2EResult{Passed: false, Failed: []string{"리비전 " + rerr.Phase}, Output: rerr.Output}, rep)
+	}
 	if err != nil {
 		return fmt.Errorf("배포 환경 준비 실패(제품 버그 아님): %w", err)
 	}

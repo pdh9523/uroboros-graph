@@ -2,6 +2,7 @@ package localgo
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pdh9523/uroboros-graph/internal/execx"
+	"github.com/pdh9523/uroboros-graph/internal/nodes/verify"
 )
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -159,8 +161,10 @@ func TestDeployBuildFailureLeavesNothingBehind(t *testing.T) {
 	rev := commit(t, repo, "broken")
 	d := &Deployer{R: execx.OS{}, DevRoot: repo, Base: "main", Cfg: testCfg()}
 
-	if _, err := d.Deploy(context.Background(), rev); err == nil || !strings.Contains(err.Error(), "빌드 실패") {
-		t.Fatalf("빌드 실패를 오류로 보고해야 함: %v", err)
+	_, err := d.Deploy(context.Background(), rev)
+	var re *verify.RevisionError
+	if !errors.As(err, &re) || re.Phase != "빌드" || !strings.Contains(re.Output, "main.go") {
+		t.Fatalf("빌드 실패는 제품 결함(RevisionError)으로 구분돼야 함: %v", err)
 	}
 	if worktreeCount(t, repo) != 1 {
 		t.Error("빌드 실패 후 워크트리가 남음")
@@ -175,8 +179,9 @@ func TestDeployServerExitingEarlyReportsLog(t *testing.T) {
 
 	start := time.Now()
 	_, err := d.Deploy(context.Background(), rev)
-	if err == nil || !strings.Contains(err.Error(), "시드 파싱 실패") {
-		t.Fatalf("서버 로그가 오류에 담겨야 함: %v", err)
+	var re *verify.RevisionError
+	if !errors.As(err, &re) || re.Phase != "기동" || !strings.Contains(re.Output, "시드 파싱 실패") {
+		t.Fatalf("조기 종료는 제품 결함(RevisionError)이고 서버 로그가 담겨야 함: %v", err)
 	}
 	if time.Since(start) > 15*time.Second {
 		t.Error("서버가 바로 죽었는데 시간 제한까지 기다림")
@@ -189,8 +194,13 @@ func TestDeployServerExitingEarlyReportsLog(t *testing.T) {
 func TestDeployUnknownRevisionFails(t *testing.T) {
 	repo := newRepo(t)
 	d := &Deployer{R: execx.OS{}, DevRoot: repo, Base: "main", Cfg: testCfg()}
-	if _, err := d.Deploy(context.Background(), "0000000000000000000000000000000000000000"); err == nil {
-		t.Error("없는 리비전을 배포하려 했는데 성공함")
+	_, err := d.Deploy(context.Background(), "0000000000000000000000000000000000000000")
+	if err == nil {
+		t.Fatal("없는 리비전을 배포하려 했는데 성공함")
+	}
+	var re *verify.RevisionError
+	if errors.As(err, &re) {
+		t.Error("없는 리비전은 인프라 문제이지 제품 결함이 아님(버그 티켓을 만들면 안 된다)")
 	}
 }
 
