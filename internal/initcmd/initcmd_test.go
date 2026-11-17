@@ -17,6 +17,7 @@ type step struct {
 	Run   string            `yaml:"run"`
 	Shell string            `yaml:"shell"`
 	With  map[string]string `yaml:"with"`
+	Env   map[string]string `yaml:"env"`
 }
 
 type workflow struct {
@@ -98,14 +99,69 @@ func TestSafetyGuardsArePresent(t *testing.T) {
 	if w.Permissions["contents"] != "read" {
 		t.Errorf("기본 토큰 권한은 최소여야 함: %v", w.Permissions)
 	}
-	// 시크릿이 없으면 AI 세션에 들어가기 전에 명확히 실패한다.
+	// 시크릿이 없으면 AI 세션에 들어가기 전에 명확히 실패한다. claude 인증은 구독 토큰 또는 API 키 중 하나면 된다.
 	first := job.Steps[0]
-	if !strings.Contains(first.Run, "UROBOROS_TOKEN") || !strings.Contains(first.Run, "ANTHROPIC_API_KEY") || !strings.Contains(first.Run, "exit $missing") {
-		t.Errorf("첫 단계가 필수 시크릿을 검사해야 함: %+v", first)
+	for _, frag := range []string{"UROBOROS_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "exit $missing"} {
+		if !strings.Contains(first.Run, frag) {
+			t.Errorf("첫 단계가 필수 인증을 검사해야 함(%q 없음): %s", frag, first.Run)
+		}
 	}
-	// 시크릿 값이 코드에 박혀 있으면 안 된다.
-	if job.Env["GH_TOKEN"] != "${{ secrets.UROBOROS_TOKEN }}" || job.Env["ANTHROPIC_API_KEY"] != "${{ secrets.ANTHROPIC_API_KEY }}" {
+	// 시크릿 값이 코드에 박혀 있으면 안 되고, job 환경에는 빈 값일 수 있는 인증 변수를 두지 않는다(CLI가 빈 값을 인증으로 오인할 수 있다).
+	if job.Env["GH_TOKEN"] != "${{ secrets.UROBOROS_TOKEN }}" {
 		t.Errorf("시크릿은 secrets 컨텍스트로만: %v", job.Env)
+	}
+	for _, k := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		if _, ok := job.Env[k]; ok {
+			t.Errorf("job 환경에 %s 를 직접 두면 비어 있는 채로 노출된다 — 값이 있는 것만 단계에서 내보내야 함", k)
+		}
+	}
+	if first.Env["API_KEY"] != "${{ secrets.ANTHROPIC_API_KEY }}" || first.Env["OAUTH_TOKEN"] != "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}" {
+		t.Errorf("인증 시크릿은 첫 단계에서 secrets 컨텍스트로 받아야 함: %v", first.Env)
+	}
+}
+
+// 인증 선택 로직을 실제 bash로 돌려 검증한다: 구독 토큰 / API 키 / 둘 다 / 둘 다 없음 / UROBOROS_TOKEN 없음.
+func TestAuthSelectionRunsCorrectlyInBash(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash 없음")
+	}
+	_, w := render(t, Params{DevRepo: "o/dev"})
+	script := w.Jobs["cycle"].Steps[0].Run
+
+	cases := []struct {
+		name           string
+		gh, api, oauth string
+		wantExit       bool // true = 성공
+		wantEnv        string
+		forbidEnv      string
+	}{
+		{"구독 토큰만", "gh", "", "oauth-secret", true, "CLAUDE_CODE_OAUTH_TOKEN=oauth-secret", "ANTHROPIC_API_KEY"},
+		{"API 키만", "gh", "api-secret", "", true, "ANTHROPIC_API_KEY=api-secret", "CLAUDE_CODE_OAUTH_TOKEN"},
+		{"둘 다 있으면 구독 토큰만(의도치 않은 API 과금 방지)", "gh", "api-secret", "oauth-secret", true, "CLAUDE_CODE_OAUTH_TOKEN=oauth-secret", "ANTHROPIC_API_KEY"},
+		{"둘 다 없음", "gh", "", "", false, "", "CLAUDE_CODE_OAUTH_TOKEN"},
+		{"UROBOROS_TOKEN 없음", "", "", "oauth-secret", false, "CLAUDE_CODE_OAUTH_TOKEN=oauth-secret", "ANTHROPIC_API_KEY"},
+	}
+	for _, c := range cases {
+		ghEnv := filepath.Join(t.TempDir(), "github_env")
+		os.WriteFile(ghEnv, nil, 0o644)
+		cmd := exec.Command(bash, "-c", script)
+		cmd.Env = []string{"GH_TOKEN=" + c.gh, "API_KEY=" + c.api, "OAUTH_TOKEN=" + c.oauth, "GITHUB_ENV=" + ghEnv, "PATH=" + os.Getenv("PATH")}
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != c.wantExit {
+			t.Errorf("%s: 종료 결과 err=%v\n%s", c.name, err, out)
+		}
+		got, _ := os.ReadFile(ghEnv)
+		if c.wantEnv != "" && !strings.Contains(string(got), c.wantEnv) {
+			t.Errorf("%s: GITHUB_ENV에 %q 가 있어야 함: %q", c.name, c.wantEnv, got)
+		}
+		if strings.Contains(string(got), c.forbidEnv+"=") {
+			t.Errorf("%s: GITHUB_ENV에 %s 를 내보내면 안 됨: %q", c.name, c.forbidEnv, got)
+		}
+		// 시크릿 값이 로그(출력)에 나오면 안 된다.
+		if strings.Contains(string(out), "oauth-secret") || strings.Contains(string(out), "api-secret") {
+			t.Errorf("%s: 시크릿 값이 출력에 노출됨:\n%s", c.name, out)
+		}
 	}
 }
 

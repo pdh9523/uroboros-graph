@@ -32,18 +32,31 @@ jobs:
     timeout-minutes: 300
     env:
       GH_TOKEN: ${{ secrets.UROBOROS_TOKEN }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       SPEC_REPO: ${{ github.repository }}
       DEV_REPO: [[ .DevRepo ]]
       FE_REPO: [[ .FERepo ]]
       MODEL: ${{ vars.UROBOROS_MODEL }}
       NODES: ${{ github.event.inputs.nodes || '[[ .DefaultNodes ]]' }}
     steps:
+      # claude 인증은 구독 토큰(`claude setup-token`) 또는 API 키 중 하나면 된다. 값이 있는 것 하나만 내보낸다.
+      # 둘 다 비워 둔 채 환경에 넣으면 CLI가 빈 값을 인증으로 오인할 수 있고, 둘 다 있으면 의도치 않은 API 과금이 날 수 있다.
       - name: 필수 시크릿 확인
+        env:
+          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           missing=0
-          [ -n "$GH_TOKEN" ] || { echo "::error::시크릿 UROBOROS_TOKEN 이 없다(스펙·개발 저장소에 contents·pull-requests·issues 쓰기 권한이 있는 토큰)"; missing=1; }
-          [ -n "$ANTHROPIC_API_KEY" ] || { echo "::error::시크릿 ANTHROPIC_API_KEY 가 없다"; missing=1; }
+          [ -n "$GH_TOKEN" ] || { echo "::error::시크릿 UROBOROS_TOKEN 이 없다(스펙·개발·도구 저장소에 contents·pull-requests·issues 권한이 있는 토큰)"; missing=1; }
+          if [ -n "$OAUTH_TOKEN" ]; then
+            echo "CLAUDE_CODE_OAUTH_TOKEN=$OAUTH_TOKEN" >> "$GITHUB_ENV"
+            echo "claude 인증: 구독 토큰(CLAUDE_CODE_OAUTH_TOKEN)"
+          elif [ -n "$API_KEY" ]; then
+            echo "ANTHROPIC_API_KEY=$API_KEY" >> "$GITHUB_ENV"
+            echo "claude 인증: API 키(ANTHROPIC_API_KEY)"
+          else
+            echo "::error::claude 인증이 없다 — 시크릿 CLAUDE_CODE_OAUTH_TOKEN(구독, claude setup-token) 또는 ANTHROPIC_API_KEY 중 하나가 필요하다"
+            missing=1
+          fi
           exit $missing
 
       - name: 스펙 저장소 체크아웃

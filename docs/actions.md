@@ -17,15 +17,28 @@ graph init workflow -dev-repo owner/dev [-fe-repo owner/fe] [-tool-ref v0.1.0]
 | 종류 | 이름 | 내용 |
 |---|---|---|
 | 시크릿 | `UROBOROS_TOKEN` | 스펙·개발(·FE) 저장소에 **Contents, Pull requests, Issues 읽기·쓰기** 권한이 있는 토큰(fine-grained PAT 또는 GitHub App). 기본 `GITHUB_TOKEN`으로는 다른 저장소에 쓸 수 없고, 도구가 만든 PR로 시작되는 후속 실행도 일어나지 않는다. |
-| 시크릿 | `ANTHROPIC_API_KEY` | claude CLI 인증 |
+| 시크릿 | `CLAUDE_CODE_OAUTH_TOKEN` | claude 인증 **(구독용)**. 터미널에서 `claude setup-token` 으로 오래 쓰는 토큰을 만든다(구독 필요). |
+| 시크릿 | `ANTHROPIC_API_KEY` | claude 인증 **(API용, 엔터프라이즈 등)**. 구독 토큰 대신 쓸 수 있다. |
 | 변수 | `UROBOROS_ENABLED` | `true` 일 때만 실행(킬 스위치) |
 | 변수 | `UROBOROS_MODEL` | 선택. AI 세션 모델(비우면 기본값) |
 
 스펙 저장소 루트에 `verify.json`(서버 시드와 E2E 환경을 잇는 설정)과 `plan/`(기획서), `catalog.json`이 있어야 한다.
 
+## claude 인증: 구독 토큰 또는 API 키 (하나면 된다)
+
+| | 구독 토큰 | API 키 |
+|---|---|---|
+| 과금 | 별도 API 과금 없이 구독 한도 안에서 사용 | 사용량만큼 API 요금 |
+| 주의 | 구독의 **사용 한도(시간당·주간)** 를 소모한다. 24시간 자율 순환은 한도에 걸려 중간에 멈출 수 있다 | 월 지출 한도를 콘솔에서 걸어 둔다 |
+| 권장 | 개인·소규모 시험 | 엔터프라이즈·장기 무인 운영 |
+
+- 값이 있는 것 하나만 job 환경으로 내보낸다. **둘 다 있으면 구독 토큰을 쓰고 API 키는 무시한다**(의도치 않은 API 과금 방지). 둘 다 없으면 AI 세션에 들어가기 전에 명확히 실패한다. 로그에는 어느 방식을 쓰는지만 나오고 값은 나오지 않는다.
+- 구독 토큰을 넣는 환경변수 이름(`CLAUDE_CODE_OAUTH_TOKEN`)은 `claude setup-token` 도움말로는 확인되지 않고 **실제 실행으로 확인해야 한다**. 구독을 자동화에 쓰는 것이 약관과 한도 정책에 맞는지도 직접 확인한다.
+- 이 문서와 실행 결과의 `$` 비용은 API 환산값이다. 구독으로 돌리면 청구되는 것이 아니라 한도를 그만큼 소모한다.
+
 ## 켜는 순서 (무료로 먼저 확인)
 
-1. 시크릿 두 개를 넣는다. 아직 `UROBOROS_ENABLED`는 만들지 않는다 → 워크플로우는 건너뛴다(비용 0).
+1. 시크릿 두 개(`UROBOROS_TOKEN` 과 claude 인증 하나)를 넣는다. 아직 `UROBOROS_ENABLED`는 만들지 않는다 → 워크플로우는 건너뛴다(비용 0).
 2. `UROBOROS_ENABLED=true` 로 켠다.
 3. Actions 탭 → uroboros → **Run workflow**, `nodes` 입력에 `upstream` 만 넣고 실행한다.
    기획서에 변경이 없으면 "기획서 변경 없음 — AI 호출 없이 종료"만 나오고 비용이 들지 않는다. 체크아웃, 토큰, claude CLI·Go 설치, 도구 빌드, 권한이 모두 맞는지 확인되고 실행 요약에 **파이프라인 현황**이 붙는다.
