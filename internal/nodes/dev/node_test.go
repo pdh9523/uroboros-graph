@@ -756,3 +756,50 @@ func TestQuestionDuringReworkResumesReworkWithBlockers(t *testing.T) {
 		t.Error("이어가는 재작업에 리뷰의 차단 지적이 전달돼야 함")
 	}
 }
+
+// 버그 티켓의 본문(실패한 테스트·출력·원인 분석)이 구현 세션에 전달돼야 한다.
+// 세션은 GitHub을 읽을 수 없어서, 전달하지 않으면 무엇을 고칠지 모른 채 시작한다.
+func TestBugTicketBodyReachesImplementationSession(t *testing.T) {
+	e := newEnv(t, []string{"A"})
+	bug := e.ticket(5, "A", "OPEN", LabelBug)
+	_ = bug
+	e.dev.issues[len(e.dev.issues)-1].Body = "## 현상\n실패한 테스트: TestAC12_WrongAttemptExtendsLock\n원인 분석: login.go:88 에서 잠금 만료를 갱신하지 않는다\n" + TicketMarker(e.hash("A"))
+	e.ai.handler = func(ai.Session) ai.Result { return completed("") }
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	p := e.ai.sessions[0].Prompt
+	for _, frag := range []string{"TestAC12_WrongAttemptExtendsLock", "login.go:88", "버그 티켓 #5", "추정"} {
+		if !strings.Contains(p, frag) {
+			t.Errorf("버그 티켓 내용이 프롬프트에 없음(%q)", frag)
+		}
+	}
+}
+
+func TestPlainTicketAddsNoBugContext(t *testing.T) {
+	e := newEnv(t, []string{"A"})
+	e.ticket(5, "A", "OPEN")
+	e.ai.handler = func(ai.Session) ai.Result { return completed("") }
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(e.ai.sessions[0].Prompt, "버그 티켓 #") {
+		t.Error("일반 구현 티켓에 버그 안내가 붙음")
+	}
+}
+
+// 버그 수정 중 세션이 중단돼 이어갈 때도 버그 내용을 다시 받아야 한다(세션은 stateless).
+func TestInterruptedBugFixKeepsReceivingBugContext(t *testing.T) {
+	e := newEnv(t, []string{"A"})
+	e.ticket(5, "A", "OPEN", LabelBug)
+	e.dev.issues[len(e.dev.issues)-1].Body = "버그 내용-TestAC9\n" + TicketMarker(e.hash("A"))
+	e.openPR("A", "s1")
+	e.dev.prComments[7] = []string{sessionLimit(e.hash("A"))}
+	e.ai.handler = func(ai.Session) ai.Result { return completed("") }
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(e.ai.sessions[0].Prompt, "버그 내용-TestAC9") {
+		t.Error("이어서 구현할 때도 버그 티켓 내용이 전달돼야 함")
+	}
+}

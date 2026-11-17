@@ -340,7 +340,7 @@ func (n *Node) start(ctx context.Context, r core.Requirement, t github.Issue, re
 	if err != nil {
 		return err
 	}
-	return n.work(ctx, dir, num, r, t.Number, hash, ImplementPrompt(r, t.Number, qas), rep)
+	return n.work(ctx, dir, num, r, t.Number, hash, WithTicketContext(ImplementPrompt(r, t.Number, qas), &t), rep)
 }
 
 // sessionState는 PR 코멘트에서 읽은 진행 상태다.
@@ -392,8 +392,9 @@ func (n *Node) handlePR(ctx context.Context, cat *core.Catalog, tickets []github
 		return err
 	}
 	ticket := 0 // 표시용 번호. 티켓이 없으면 0
-	if t := latestTicket(tickets, id, false); t != nil {
-		ticket = t.Number
+	tk := latestTicket(tickets, id, false)
+	if tk != nil {
+		ticket = tk.Number
 	}
 	dir, _, cleanup, err := n.WS.Checkout(ctx, pr.Head)
 	if err != nil {
@@ -417,20 +418,20 @@ func (n *Node) handlePR(ctx context.Context, cat *core.Catalog, tickets []github
 	case st.lastSession < 0 || (st.incomplete && st.lastSession > st.lastReview):
 		// 구현이 끝나지 않았다(턴 한도·타임아웃·스펙 결함 질문의 답변 후). 같은 브랜치에서 이어서 한다.
 		add(rep, "%s: PR #%d 구현 미완료 — 이어서 구현", id, pr.Number)
-		prompt := ContinuePrompt(req, ticket, qas, specChanged)
+		prompt := WithTicketContext(ContinuePrompt(req, ticket, qas, specChanged), tk)
 		if reviewed && len(last.Blockers()) > 0 {
-			prompt = ReworkPrompt(req, ticket, qas, last.Blockers(), specChanged)
+			prompt = WithTicketContext(ReworkPrompt(req, ticket, qas, last.Blockers(), specChanged), tk)
 		}
 		return n.work(ctx, dir, pr.Number, req, ticket, hash, prompt, rep)
 	case specChanged:
 		add(rep, "%s: PR #%d 스펙이 바뀜 — 반영", id, pr.Number)
-		return n.work(ctx, dir, pr.Number, req, ticket, hash, ReworkPrompt(req, ticket, qas, last.Blockers(), true), rep)
+		return n.work(ctx, dir, pr.Number, req, ticket, hash, WithTicketContext(ReworkPrompt(req, ticket, qas, last.Blockers(), true), tk), rep)
 	case !reviewed || last.SHA != pr.SHA:
 		add(rep, "%s: PR #%d 리뷰", id, pr.Number)
 		return n.review(ctx, dir, pr, req, ticket, qas)
 	case len(last.Blockers()) > 0:
 		add(rep, "%s: PR #%d 차단 지적 %d건 재작업", id, pr.Number, len(last.Blockers()))
-		return n.work(ctx, dir, pr.Number, req, ticket, hash, ReworkPrompt(req, ticket, qas, last.Blockers(), false), rep)
+		return n.work(ctx, dir, pr.Number, req, ticket, hash, WithTicketContext(ReworkPrompt(req, ticket, qas, last.Blockers(), false), tk), rep)
 	default:
 		add(rep, "%s: PR #%d 리뷰 통과 — 사람의 병합 대기", id, pr.Number)
 		return nil

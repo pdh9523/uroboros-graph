@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/pdh9523/uroboros-graph/internal/core"
+	"github.com/pdh9523/uroboros-graph/internal/github"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/specdrive"
 )
 
@@ -42,6 +43,31 @@ func specNotice(changed bool) string {
 		return ""
 	}
 	return "\n## 스펙이 바뀌었다\n이전 세션이 본 뒤로 스펙이 바뀌었다(재확정). 현재 스펙을 처음부터 다시 읽고, 이전 구현이 새 스펙과 어긋나는 부분을 고친다.\n"
+}
+
+// maxTicketBodyRunes는 프롬프트에 싣는 티켓 본문의 상한이다(E2E 출력이 길 수 있다).
+const maxTicketBodyRunes = 8000
+
+// WithTicketContext는 버그 티켓(verify 노드가 발행)의 본문을 프롬프트에 덧붙인다.
+// 세션은 GitHub을 읽을 수 없으므로 실패한 테스트·출력·원인 분석을 프롬프트로 주지 않으면
+// 무엇을 고쳐야 하는지 모른 채 시작한다. 일반 구현 티켓은 번호 외에 알릴 내용이 없어 그대로 둔다.
+func WithTicketContext(prompt string, t *github.Issue) string {
+	if t == nil || !hasLabel(t.Labels, LabelBug) {
+		return prompt
+	}
+	body := t.Body
+	if r := []rune(body); len(r) > maxTicketBodyRunes {
+		body = string(r[:maxTicketBodyRunes]) + "\n…(이하 생략)"
+	}
+	return fmt.Sprintf(`%s
+
+## 이번 작업: 버그 티켓 #%d (검증 노드가 E2E 실패로 발행)
+이미 구현·병합된 코드가 스펙의 E2E에서 실패했다. 아래 보고를 읽고 구현을 고친다. 새 기능을 만드는 것이 아니다.
+- 스펙(계약·인수 조건)이 기준이다. 실패한 E2E가 통과하도록 구현을 고친다.
+- 보고의 '원인 분석'은 AI의 **추정**이다. 코드를 직접 읽고 확인한 뒤 고친다. 추정이 틀렸으면 실제 원인을 고친다.
+- 고친 뒤에는 같은 종류의 회귀를 막는 단위 테스트를 추가한다.
+
+%s`, prompt, t.Number, body)
 }
 
 // ImplementPrompt는 처음부터 구현하는 세션의 프롬프트다.
