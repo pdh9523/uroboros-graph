@@ -10,7 +10,11 @@
 graph init workflow -dev-repo owner/dev [-fe-repo owner/fe] [-tool-ref v0.1.0]
 ```
 
-`.github/workflows/uroboros.yml` 이 만들어진다. 기본 브랜치에 커밋하면 설치된다. **변수 `UROBOROS_ENABLED=true` 로 켜기 전에는 아무것도 실행되지 않는다**(킬 스위치, 기본 꺼짐).
+`.github/workflows/uroboros.yml` 이 만들어진다. 약 40줄의 **호출 파일**이다(트리거, 킬 스위치, 직렬화, 입력). 순환 로직(체크아웃, 인증, 도구 빌드, 노드 실행, 현황)은 도구 저장소의 재사용 워크플로우 [`.github/workflows/cycle.yml`](../.github/workflows/cycle.yml) 에 한 곳으로 있고, 호출 파일이 `uses: <도구 저장소>/.github/workflows/cycle.yml@<ref>` 로 부른다. 도구를 갱신하면 호출 파일을 다시 만들지 않아도 `ref` 만 올리면 된다. 기본 브랜치에 커밋하면 설치된다. **변수 `UROBOROS_ENABLED=true` 로 켜기 전에는 아무것도 실행되지 않는다**(킬 스위치, 기본 꺼짐).
+
+도구 저장소가 **비공개**이면 재사용 워크플로우를 다른 저장소가 부를 수 있게 허용해야 한다: 도구 저장소 Settings → Actions → General → Access → *Accessible from repositories owned by the user*(조직이면 조직 안). 허용하지 않으면 호출이 "workflow was not found" 로 실패한다.
+
+`uses` 의 ref 와 `tool-ref` 입력은 같은 값이다(워크플로우 버전과 빌드되는 `graph` 버전이 어긋나지 않게). 둘을 따로 고치지 않는다. 태그로 고정하는 것을 권장한다.
 
 ## 필요한 것
 
@@ -55,7 +59,8 @@ graph init workflow -dev-repo owner/dev [-fe-repo owner/fe] [-tool-ref v0.1.0]
 
 ## 동작 규칙
 
-- **직렬화:** `concurrency: group: uroboros`, `cancel-in-progress: false`. 진행 중인 실행을 취소하지 않는다(브랜치·PR이 반쯤 바뀐 채 끊긴다). 대기 중인 실행은 최신 하나만 남는다.
+- **직렬화:** 호출 파일의 `concurrency: group: uroboros`, `cancel-in-progress: false`. 진행 중인 실행을 취소하지 않는다(브랜치·PR이 반쯤 바뀐 채 끊긴다). 대기 중인 실행은 최신 하나만 남는다. 재사용 워크플로우 안에는 같은 그룹을 두지 않는다(서로를 기다리는 교착이 된다).
+- **시크릿:** 호출 파일의 `secrets: inherit` 로 프로젝트 저장소의 시크릿이 재사용 워크플로우에 전달된다. 이 줄이 없으면 `UROBOROS_TOKEN` 이 비어 첫 단계에서 실패한다.
 - **트리거:** 매시간(기본 `7 * * * *`), 수동 실행(`nodes` 선택), 스펙 저장소에서 사람이 이슈를 닫거나 PR을 닫았을 때. 개발 저장소의 이벤트는 이 워크플로우를 깨우지 않으므로 최대 한 주기를 기다린다.
 - **독립 노드:** 한 노드가 실패해도 나머지는 계속 돈다. 마지막 `현황` 단계는 실패해도 항상 실행된다.
 - **현황:** 실행 요약에 "사람을 기다리는 것"(답변이 필요한 질문, 병합 대기, 사람 확인 필요)이 가장 먼저 나온다. 로컬에서는 `graph status`.
@@ -74,6 +79,7 @@ graph init workflow -dev-repo owner/dev [-fe-repo owner/fe] [-tool-ref v0.1.0]
 
 ## 알려진 한계
 
-- **실제 GitHub Actions 러너에서 실행해 본 적이 없다.** 템플릿은 YAML 파서와 bash 문법 검사로, 안전장치는 변형 테스트로 검증했지만 표준 워크플로우 린터(`actionlint`)와 실제 실행은 아직 하지 않았다. 위 "켜는 순서"의 3번이 그 첫 검증이다.
+- 호출 파일 + 재사용 워크플로우 구조는 YAML 파서, bash 실행·문법 검사, 변형 테스트로 검증했다. 표준 린터(`actionlint`)는 돌리지 않았고, **호출 방식 자체는 실제 러너에서 확인이 필요하다**(위 "켜는 순서" 3번). 인라인 단일 파일 방식은 실제 러너에서 한 요구사항의 전체 순환까지 확인했다.
+- 예약(cron) 실행은 GitHub이 지연하거나 건너뛸 수 있다(best-effort). 이벤트와 수동 실행이 즉시 경로다.
 - 개발 저장소의 이벤트로 깨우려면 개발 저장소에 `repository_dispatch`를 보내는 워크플로우를 따로 둬야 한다(미구현).
 - verify 어댑터는 'main이 곧 배포본'이라고 가정하고 러너 안에서 서버를 띄운다. 실제 배포 환경은 `verify.Deployer`를 구현해 대체한다.
