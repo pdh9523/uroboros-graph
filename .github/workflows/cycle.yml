@@ -28,7 +28,7 @@ on:
       nodes:
         description: "실행할 노드(쉼표로 구분, 공백 없이)"
         type: string
-        default: "upstream,spec-drive,dev,verify"
+        default: "upstream,spec-drive,dev,verify,audit"
       model:
         description: "AI 세션 모델(비우면 기본값)"
         type: string
@@ -156,6 +156,19 @@ jobs:
           fe_args=()
           [ -z "$FE_REPO" ] || fe_args=(-fe-repo "$FE_REPO")
           ./graph run verify -spec-root spec -dev-root dev -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" "${fe_args[@]}" -model "$MODEL" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=${PIPESTATUS[0]}
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: audit
+        if: ${{ !cancelled() && contains(format(',{0},', env.NODES), ',audit,') }}
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          echo "### audit" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          ./graph run audit -spec-root spec -dev-root dev -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" -model "$MODEL" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           rc=${PIPESTATUS[0]}
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"

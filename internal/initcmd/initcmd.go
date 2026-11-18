@@ -27,7 +27,7 @@ type Params struct {
 var repoRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 // 수동 실행의 기본 노드. 재사용 워크플로우(.github/workflows/cycle.yml)의 기본값과 같아야 한다.
-const defaultNodes = "upstream,spec-drive,dev,verify"
+const defaultNodes = "upstream,spec-drive,dev,verify,audit"
 
 // Render는 파라미터를 검증하고 워크플로우 YAML을 만든다.
 func Render(p Params) (string, error) {

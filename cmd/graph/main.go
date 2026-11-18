@@ -6,6 +6,7 @@
 //	graph run spec-drive [-repo owner/name] [-root .]   스펙 저장소에서 spec-drive 한 사이클 실행
 //	graph run dev -spec-root S -dev-root D [-spec-repo o/n] [-dev-repo o/n]   개발 저장소에서 dev 한 사이클 실행
 //	graph run verify -spec-root S -dev-root D [-fe-repo o/n]   배포된 구현을 E2E로 검증하고 승격·버그 티켓
+//	graph run audit -spec-root S -dev-root D   verified 요구사항의 회귀 검사와 논리 감사, 결함이면 버그 티켓·강등
 //	graph catalog add -id ID -title T [-source f]...    요구사항 등록(upstream 노드 도입 전 수동 경로)
 //	graph catalog depends -id ID [-on DEP]...           선행 요구사항 교체(-on 생략 시 비움, 확정 전 상태만)
 //	graph catalog list                                  카탈로그 조회
@@ -30,6 +31,7 @@ import (
 	"github.com/pdh9523/uroboros-graph/internal/github"
 	"github.com/pdh9523/uroboros-graph/internal/gitws"
 	"github.com/pdh9523/uroboros-graph/internal/initcmd"
+	"github.com/pdh9523/uroboros-graph/internal/nodes/audit"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/dev"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/specdrive"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/upstream"
@@ -68,6 +70,8 @@ func run(ctx context.Context, args []string) error {
 		return runDev(ctx, args[2:])
 	case "run verify":
 		return runVerify(ctx, args[2:])
+	case "run audit":
+		return runAudit(ctx, args[2:])
 	case "catalog add":
 		return catalogAdd(args[2:])
 	case "catalog depends":
@@ -399,6 +403,91 @@ func runVerify(ctx context.Context, args []string) error {
 	}
 
 	fmt.Printf("verify 시작: 스펙 %s · 개발 %s\n", *specRepo, *devRepo)
+	rep, err := node.Run(ctx)
+	for _, a := range rep.Actions {
+		fmt.Println(" •", a)
+	}
+	if len(rep.Actions) == 0 {
+		fmt.Println(" • 할 일 없음")
+	}
+	return err
+}
+
+func runAudit(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("run audit", flag.ContinueOnError)
+	specRoot := fs.String("spec-root", ".", "스펙 저장소 클론 경로(병합 대상 브랜치 상태여야 한다)")
+	devRoot := fs.String("dev-root", "", "개발 저장소 클론 경로(필수)")
+	specRepo := fs.String("spec-repo", "", "스펙 저장소 owner/name (비우면 spec-root의 원격에서 추정)")
+	devRepo := fs.String("dev-repo", "", "개발 저장소 owner/name (비우면 dev-root의 원격에서 추정)")
+	cfgPath := fs.String("verify-config", "", "배포·E2E 어댑터 설정(기본: <spec-root>/verify.json)")
+	specBase := fs.String("spec-base", "main", "스펙 저장소 병합 대상 브랜치")
+	base := fs.String("base", "main", "개발 저장소 병합 대상 브랜치(= 배포 브랜치)")
+	noLogic := fs.Bool("no-logic", false, "AI 논리 감사를 하지 않고 회귀 검사(E2E 재실행)만 한다")
+	maxLogic := fs.Int("max-logic", 3, "한 사이클에서 논리 감사 세션을 돌리는 요구사항 수(비용 상한)")
+	maxDefects := fs.Int("max-defects", 3, "한 사이클에서 결함으로 조치(티켓+강등)하는 요구사항 수")
+	minInterval := fs.Duration("min-logic-interval", 20*time.Hour, "같은 요구사항을 논리 감사하는 최소 간격")
+	maxAuditBugs := fs.Int("max-audit-bugs", 3, "요구사항당 감사가 발행할 수 있는 버그 티켓 수(넘으면 사람에게 묻는다)")
+	maxTurns := fs.Int("max-turns", 40, "논리 감사 세션 턴 한도")
+	timeout := fs.Duration("session-timeout", 20*time.Minute, "논리 감사 세션 최대 실행 시간")
+	model := fs.String("model", "", "논리 감사 세션 모델(비우면 기본값)")
+	var pluginDirs multi
+	fs.Var(&pluginDirs, "plugin-dir", "논리 감사 세션에 로드할 플러그인 경로(반복 가능)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *devRoot == "" {
+		return errors.New("-dev-root 가 필요하다")
+	}
+	absSpec, err := filepath.Abs(*specRoot)
+	if err != nil {
+		return err
+	}
+	absDev, err := filepath.Abs(*devRoot)
+	if err != nil {
+		return err
+	}
+	if *cfgPath == "" {
+		*cfgPath = filepath.Join(absSpec, "verify.json")
+	}
+	cfg, err := localgo.LoadConfig(*cfgPath)
+	if err != nil {
+		return fmt.Errorf("검증 어댑터 설정(%s): %w", *cfgPath, err)
+	}
+	r := execx.OS{}
+	if *specRepo == "" {
+		if *specRepo, err = inferRepo(ctx, r, absSpec); err != nil {
+			return fmt.Errorf("스펙 저장소를 추정하지 못했다(-spec-repo로 지정): %w", err)
+		}
+	}
+	if *devRepo == "" {
+		if *devRepo, err = inferRepo(ctx, r, absDev); err != nil {
+			return fmt.Errorf("개발 저장소를 추정하지 못했다(-dev-repo로 지정): %w", err)
+		}
+	}
+	if err := syncRoot(ctx, r, absSpec, *specBase); err != nil {
+		return fmt.Errorf("스펙 저장소: %w", err)
+	}
+	if err := syncRoot(ctx, r, absDev, *base); err != nil {
+		return fmt.Errorf("개발 저장소: %w", err)
+	}
+
+	specHub := &github.Client{R: r, Repo: *specRepo}
+	devHub := &github.Client{R: r, Repo: *devRepo}
+	node := &audit.Node{
+		Cfg: audit.Config{SpecRoot: absSpec, SpecRepo: *specRepo, Base: *specBase, NoLogic: *noLogic, MaxLogic: *maxLogic,
+			MaxDefects: *maxDefects, MinLogicInterval: *minInterval, MaxAuditBugs: *maxAuditBugs, MaxTurns: *maxTurns,
+			SessionTimeout: *timeout, Model: *model, PluginDirs: pluginDirs},
+		Dev:       devHub,
+		Spec:      specHub,
+		Deploy:    &localgo.Deployer{R: r, DevRoot: absDev, Base: *base, Cfg: cfg},
+		E2E:       &localgo.E2ERunner{R: r},
+		AI:        &ai.Runner{R: r},
+		DevWS:     &gitws.Worktrees{R: r, Repo: absDev, Base: *base},
+		SpecWS:    &gitws.Worktrees{R: r, Repo: absSpec, Base: *specBase},
+		SpecDraft: &ai.DraftSyncer{R: r, PRs: specHub},
+	}
+
+	fmt.Printf("audit 시작: 스펙 %s · 개발 %s\n", *specRepo, *devRepo)
 	rep, err := node.Run(ctx)
 	for _, a := range rep.Actions {
 		fmt.Println(" •", a)

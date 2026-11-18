@@ -323,7 +323,7 @@ func TestCycleAuthSelectionRunsCorrectlyInBash(t *testing.T) {
 func TestCycleNodesRunInOrderIndependentlyAndStatusLast(t *testing.T) {
 	_, w := loadCycle(t)
 	steps := w.Jobs["cycle"].Steps
-	order := []string{"upstream", "spec-drive", "dev", "verify"}
+	order := []string{"upstream", "spec-drive", "dev", "verify", "audit"}
 	prev := -1
 	for _, n := range order {
 		i := indexOf(steps, n)
@@ -331,7 +331,7 @@ func TestCycleNodesRunInOrderIndependentlyAndStatusLast(t *testing.T) {
 			t.Fatalf("노드 단계 %s 없음", n)
 		}
 		if i <= prev {
-			t.Errorf("노드 실행 순서가 upstream → spec-drive → dev → verify 여야 함: %s", n)
+			t.Errorf("노드 실행 순서가 upstream → spec-drive → dev → verify → audit 여야 함: %s", n)
 		}
 		prev = i
 		s := steps[i]
@@ -364,6 +364,9 @@ func TestCycleNodeCommands(t *testing.T) {
 	if !strings.Contains(cmd("upstream"), `-plan-dir "$PLAN_DIR"`) || !strings.Contains(cmd("upstream"), "-root spec") {
 		t.Errorf("upstream: %s", cmd("upstream"))
 	}
+	if !strings.Contains(cmd("audit"), "-spec-root spec -dev-root dev") || !strings.Contains(cmd("audit"), `-dev-repo "$DEV_REPO"`) || !strings.Contains(cmd("audit"), "run audit") {
+		t.Errorf("audit: %s", cmd("audit"))
+	}
 	if !strings.Contains(cmd("dev"), "-spec-root spec -dev-root dev") || !strings.Contains(cmd("dev"), `-dev-repo "$DEV_REPO"`) {
 		t.Errorf("dev: %s", cmd("dev"))
 	}
@@ -372,7 +375,7 @@ func TestCycleNodeCommands(t *testing.T) {
 	if !strings.Contains(v, `[ -z "$FE_REPO" ] || fe_args=(-fe-repo "$FE_REPO")`) || !strings.Contains(v, `"${fe_args[@]}"`) {
 		t.Errorf("FE 저장소 조건부 전달: %s", v)
 	}
-	for _, n := range []string{"upstream", "spec-drive", "dev", "verify"} {
+	for _, n := range []string{"upstream", "spec-drive", "dev", "verify", "audit"} {
 		if !strings.Contains(cmd(n), `-model "$MODEL"`) {
 			t.Errorf("%s: 모델 전달 없음", n)
 		}

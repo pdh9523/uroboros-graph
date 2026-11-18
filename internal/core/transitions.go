@@ -25,6 +25,9 @@ var edges = []edge{
 	// 강등: 확정된 계약을 바꾸려면 재확정 경로를 거쳐야 한다.
 	{Confirmed, Reconfirm, []Node{Upstream, SpecDrive}, Human},
 	{Verified, Reconfirm, []Node{Upstream, SpecDrive}, Human},
+	// 감사: 검증을 통과했던 구현이 회귀했거나 계약과 다르다는 증거가 나오면 계약은 그대로 두고 구현 검증만 되돌린다.
+	// 스펙은 바뀌지 않으므로 사람 승인 없이 자동이다(고쳐서 병합되면 verify가 다시 검증한다).
+	{Verified, Confirmed, []Node{Audit}, Auto},
 	// 폐기: 기획서에서 사라진 요구사항.
 	{Registered, Deprecated, []Node{Upstream}, Human},
 	{Reconfirm, Deprecated, []Node{Upstream}, Human},
