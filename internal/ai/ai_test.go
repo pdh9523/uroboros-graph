@@ -199,3 +199,68 @@ func TestSyncCommitMessageIsConfigurable(t *testing.T) {
 		t.Errorf("지정한 메시지를 써야 함(승격 커밋이 wip로 남으면 main 이력이 오해를 부른다): %q", got)
 	}
 }
+
+// 병합된 옛 브랜치를 지운 직후 같은 이름으로 올리면 GitHub가 ref 잠금 경합으로 거절할 수 있다(실제 실행에서 관찰).
+func TestSyncPushRefLockRace(t *testing.T) {
+	const raceErr = "! [remote rejected] b -> b (cannot lock ref 'refs/heads/b': reference already exists)"
+	headOut := "abc123\n"
+	run := func(pushResults []execx.Result, remoteTip string) (*execx.Fake, *fakePRs, error) {
+		pushes := 0
+		f := &execx.Fake{Handler: func(c execx.Cmd) (execx.Result, error) {
+			switch {
+			case strings.HasPrefix(c.Line(), "git push"):
+				r := pushResults[min(pushes, len(pushResults)-1)]
+				pushes++
+				return r, nil
+			case strings.HasPrefix(c.Line(), "git rev-list"):
+				return execx.Result{Stdout: "1"}, nil
+			case strings.HasPrefix(c.Line(), "git rev-parse HEAD"):
+				return execx.Result{Stdout: headOut}, nil
+			case strings.HasPrefix(c.Line(), "git ls-remote"):
+				return execx.Result{Stdout: remoteTip}, nil
+			}
+			return execx.Result{}, nil
+		}}
+		prs := &fakePRs{}
+		_, err := (&DraftSyncer{R: f, PRs: prs, RetryDelay: time.Millisecond}).Sync(context.Background(), DraftSpec{Branch: "b", Base: "main"})
+		return f, prs, err
+	}
+	pushCount := func(f *execx.Fake) int {
+		n := 0
+		for _, l := range f.Lines() {
+			if strings.HasPrefix(l, "git push") {
+				n++
+			}
+		}
+		return n
+	}
+	fail := execx.Result{ExitCode: 1, Stderr: raceErr}
+
+	// 원격이 이미 우리 HEAD와 같으면 올라간 것이다: 다시 올리지 않고 PR을 만든다.
+	f, prs, err := run([]execx.Result{fail}, "abc123\trefs/heads/b\n")
+	if err != nil || prs.created != 1 || pushCount(f) != 1 {
+		t.Errorf("원격이 이미 같음: err=%v created=%d pushes=%d", err, prs.created, pushCount(f))
+	}
+	// 다르면 한 번 더 시도하고, 성공하면 계속한다.
+	f, prs, err = run([]execx.Result{fail, {}}, "zzz\trefs/heads/b\n")
+	if err != nil || prs.created != 1 || pushCount(f) != 2 {
+		t.Errorf("재시도 성공: err=%v created=%d pushes=%d", err, prs.created, pushCount(f))
+	}
+	// 계속 실패하면 오류이고 PR을 만들지 않는다(무한 재시도 없음).
+	f, prs, err = run([]execx.Result{fail}, "zzz\trefs/heads/b\n")
+	if err == nil || prs.created != 0 || pushCount(f) != 2 {
+		t.Errorf("재시도도 실패: err=%v created=%d pushes=%d", err, prs.created, pushCount(f))
+	}
+	// HEAD를 읽지 못하면(빈 값) 원격이 같다고 단정하지 않는다.
+	headOut = ""
+	f, prs, err = run([]execx.Result{fail}, "")
+	if err == nil || prs.created != 0 || pushCount(f) != 2 {
+		t.Errorf("빈 HEAD로 성공 처리됨: err=%v created=%d pushes=%d", err, prs.created, pushCount(f))
+	}
+	headOut = "abc123\n"
+	// 다른 이유의 실패(권한)는 재시도·원격 조회 없이 바로 보고한다.
+	f, _, err = run([]execx.Result{{ExitCode: 1, Stderr: "denied"}}, "abc123\trefs/heads/b\n")
+	if err == nil || pushCount(f) != 1 || strings.Contains(strings.Join(f.Lines(), "\n"), "ls-remote") {
+		t.Errorf("권한 오류: err=%v pushes=%d", err, pushCount(f))
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/pdh9523/uroboros-graph/internal/execx"
 	"github.com/pdh9523/uroboros-graph/internal/github"
@@ -34,6 +35,8 @@ type DraftSpec struct {
 type DraftSyncer struct {
 	R   execx.Runner
 	PRs PRService
+	// RetryDelay는 ref 잠금 경합 뒤 다시 시도하기 전 대기 시간이다(0이면 3초).
+	RetryDelay time.Duration
 }
 
 // Sync는 멱등이다. 여러 번 호출해도 PR이 중복 생성되지 않는다. 반환값은 PR URL이다.
@@ -69,7 +72,7 @@ func (d *DraftSyncer) Sync(ctx context.Context, s DraftSpec) (string, error) {
 		}
 	}
 
-	if _, err := git("push", "-u", "origin", s.Branch); err != nil {
+	if err := d.push(ctx, s, git); err != nil {
 		return "", fmt.Errorf("브랜치 push 실패: %w", err)
 	}
 
@@ -79,4 +82,35 @@ func (d *DraftSyncer) Sync(ctx context.Context, s DraftSpec) (string, error) {
 		return pr.URL, nil
 	}
 	return d.PRs.CreateDraftPR(ctx, s.Branch, s.Base, s.Title, s.Body)
+}
+
+// push는 브랜치를 올린다. 병합된 옛 브랜치를 막 지우고 같은 이름으로 다시 만들면 GitHub가
+// "cannot lock ref ... reference already exists" 로 거절하는 경우가 있다(실제 실행에서 관찰). 이때
+//   - 원격 브랜치가 이미 우리 HEAD와 같으면 올라간 것이므로 성공으로 본다.
+//   - 아니면 잠시 뒤 한 번 더 시도한다.
+//
+// 그 밖의 실패(권한 등)는 그대로 돌려준다.
+func (d *DraftSyncer) push(ctx context.Context, s DraftSpec, git func(args ...string) (execx.Result, error)) error {
+	_, err := git("push", "-u", "origin", s.Branch)
+	if err == nil || !strings.Contains(err.Error(), "reference already exists") {
+		return err
+	}
+	if head, e := git("rev-parse", "HEAD"); e == nil {
+		if remote, e := git("ls-remote", "origin", "refs/heads/"+s.Branch); e == nil {
+			if h := strings.TrimSpace(head.Stdout); h != "" && strings.HasPrefix(strings.TrimSpace(remote.Stdout), h) {
+				return nil
+			}
+		}
+	}
+	delay := d.RetryDelay
+	if delay == 0 {
+		delay = 3 * time.Second
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(delay):
+	}
+	_, err = git("push", "-u", "origin", s.Branch)
+	return err
 }
