@@ -57,6 +57,9 @@ func (c *Catalog) validate() error {
 		if !r.Status.valid() {
 			return fmt.Errorf("%s: 알 수 없는 상태 %q", r.ID, r.Status)
 		}
+		if r.Evidence != nil && r.Status != Verified {
+			return fmt.Errorf("%s: 증거는 verified 일 때만 있을 수 있다(상태 %s)", r.ID, r.Status)
+		}
 	}
 	for _, r := range c.Requirements {
 		for _, d := range r.DependsOn {

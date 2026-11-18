@@ -41,6 +41,16 @@ const (
 	Auto  Approval = "auto"
 )
 
+// Evidence는 요구사항이 verified로 올라갈 때 코드가 남기는 증거 원장이다(AI는 쓰지 않는다).
+// 어떤 구현 리비전을, 어떤 계약·E2E 버전으로 검증했는지 남겨 이후 스펙이 바뀌었는지 비교할 수 있게 한다.
+// verified 가 아니게 되면(강등·폐기) 지워진다.
+type Evidence struct {
+	Rev          string `json:"rev"`          // 검증한 개발 저장소 리비전
+	ContractHash string `json:"contractHash"` // 검증 시점의 계약·인수 조건 해시
+	E2EHash      string `json:"e2eHash"`      // 검증 시점의 E2E 해시
+	At           string `json:"at"`           // 검증 시각(RFC 3339 UTC)
+}
+
 type Requirement struct {
 	// ID는 모든 산출물(이슈, PR, 티켓, 테스트)을 잇는 키다.
 	ID     string `json:"id"`
@@ -52,6 +62,8 @@ type Requirement struct {
 	DependsOn []string `json:"dependsOn"`
 	// Sources는 근거가 된 기획서 파일 경로(화면 단위)다.
 	Sources []string `json:"sources"`
+	// Evidence는 verified 일 때만 있다(verify 노드가 승격과 함께 남긴다). 이행 전의 verified 에는 없을 수 있다.
+	Evidence *Evidence `json:"evidence,omitempty"`
 }
 
 // Catalog는 SSOT인 요구사항 원장이다.

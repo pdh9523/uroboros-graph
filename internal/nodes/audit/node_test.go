@@ -227,14 +227,14 @@ func newEnv(t *testing.T, ids ...string) *env {
 	return e
 }
 
-// key는 요구사항 id의 감사 키(개발 리비전 + 스펙 해시)다.
+// key는 요구사항 id의 감사 키(개발 리비전 + 동작 해시)다.
 func (e *env) key(id string) string {
 	e.t.Helper()
-	h, err := dev.SpecHash(e.root, id)
+	hs, err := dev.ComputeHashes(e.root, id)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return e.deployer.deployed + "@" + h[:8]
+	return e.deployer.deployed + "@" + hs.Behavior()[:8]
 }
 
 func (e *env) run() (*Report, error) { return e.node.Run(context.Background()) }
@@ -379,7 +379,8 @@ func TestRegressionFailureFilesBugTicketAndDemotesViaAutoMergedPR(t *testing.T) 
 			t.Errorf("버그 티켓에 %q 라벨이 있어야 함(dev가 버그를 우선 착수): %v", l, tk.Labels)
 		}
 	}
-	h, _ := dev.SpecHash(e.root, "A")
+	hs, _ := dev.ComputeHashes(e.root, "A")
+	h := hs.Contract
 	// 현재 스펙 해시 마커가 있어야 dev가 '스펙이 바뀌었다'고 오해해 재구현 티켓을 또 만들지 않는다.
 	if got, ok := dev.TicketSpecHash(tk.Body); !ok || got != h {
 		t.Errorf("티켓의 스펙 해시: %q ok=%v want %q", got, ok, h)
@@ -801,5 +802,22 @@ func TestSpecChangeTriggersReaudit(t *testing.T) {
 	}
 	if !strings.Contains(e.commentsOn(10), e2eMarker(e.key("A"))) {
 		t.Errorf("새 키로 마커를 남겨야 함: %v", e.dev.commented)
+	}
+}
+
+// 결정 기록(notes)만 바뀐 것은 감사를 다시 할 이유가 아니다(코드 동작과 무관). 계약이나 E2E가 바뀐 것만 다시 본다.
+func TestNotesOnlyChangeDoesNotTriggerReaudit(t *testing.T) {
+	e := newEnv(t, "A")
+	e.node.Cfg.NoLogic = true
+	e.dev.comments[10] = []string{e2eMarker(e.key("A"))}
+	p := filepath.Join(e.root, "specs", "A", "decisions.md")
+	if err := os.WriteFile(p, []byte("| 만료 | 401 |"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.e2e.calls) != 0 {
+		t.Errorf("결정 기록만 바뀌었는데 다시 검사함: %v", e.e2e.calls)
 	}
 }

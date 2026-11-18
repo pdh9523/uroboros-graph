@@ -243,12 +243,12 @@ func (r *run) audit(ctx context.Context, req core.Requirement) error {
 		}
 		return nil
 	}
-	// 감사 키 = 개발 리비전 + 스펙 해시. 코드가 바뀌었거나 스펙(E2E 포함)이 바뀌었을 때 다시 감사한다.
-	hash, err := dev.SpecHash(n.Cfg.SpecRoot, req.ID)
+	// 감사 키 = 개발 리비전 + 동작 해시(계약·E2E). 코드가 바뀌었거나 계약·E2E가 바뀌었을 때 다시 감사한다(결정 기록만 바뀐 것은 제외).
+	hs, err := dev.ComputeHashes(n.Cfg.SpecRoot, req.ID)
 	if err != nil {
 		return err
 	}
-	key := r.head + "@" + hash[:min(8, len(hash))]
+	key := r.head + "@" + hs.Behavior()[:8]
 	comments, err := n.Dev.IssueComments(ctx, latest.Number)
 	if err != nil {
 		return err
@@ -428,7 +428,7 @@ func (r *run) defect(ctx context.Context, req core.Requirement, title, detail st
 		r.defects++
 		return r.repeatQuestion(ctx, req, prior, title)
 	}
-	hash, err := dev.SpecHash(n.Cfg.SpecRoot, req.ID)
+	hs, err := dev.ComputeHashes(n.Cfg.SpecRoot, req.ID)
 	if err != nil {
 		return err
 	}
@@ -438,7 +438,7 @@ func (r *run) defect(ctx context.Context, req core.Requirement, title, detail st
 		}
 	}
 	body := fmt.Sprintf("요구사항 `%s` — %s\n\n## 현상\n%s\n\n## 수정 기준\n스펙(`specs/%s/`)의 계약·인수 조건이 기준입니다. 위 결함이 없어지도록 구현을 고칩니다.\n\n%s\n%s",
-		req.ID, req.Title, detail, req.ID, dev.TicketMarker(hash), auditTicketMarker(r.head))
+		req.ID, req.Title, detail, req.ID, dev.TicketMarker(hs.Contract), auditTicketMarker(r.head))
 	url, err := n.Dev.CreateIssue(ctx, fmt.Sprintf("[%s] 버그(감사): %s", req.ID, title), body, dev.LabelTicket, dev.LabelBug, LabelAudit, github.ReqLabel(req.ID))
 	if err != nil {
 		return err

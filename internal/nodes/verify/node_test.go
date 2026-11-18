@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pdh9523/uroboros-graph/internal/ai"
 	"github.com/pdh9523/uroboros-graph/internal/core"
@@ -224,7 +225,7 @@ func newEnv(t *testing.T, ids ...string) *env {
 		e.e2e.byReq[id] = E2EResult{Passed: true, Output: "ok"}
 	}
 	e.ai.handler = func(ai.Session) ai.Result { return ai.Result{Outcome: ai.Completed, Output: noAnalysis, CostUSD: 0.2} }
-	e.node = &Node{Cfg: Config{SpecRoot: root, SpecRepo: "o/spec"}, Dev: e.dev, Spec: e.spec, FE: e.fe,
+	e.node = &Node{Cfg: Config{SpecRoot: root, SpecRepo: "o/spec", Now: func() time.Time { return time.Date(2026, 11, 18, 3, 4, 5, 0, time.UTC) }}, Dev: e.dev, Spec: e.spec, FE: e.fe,
 		Deploy: e.deployer, E2E: e.e2e, Git: e.git, AI: e.ai, DevWS: e.devWS, SpecWS: e.specWS, SpecDraft: e.draft}
 	return e
 }
@@ -233,11 +234,11 @@ const noAnalysis = "```json\n{\"title\":\"\",\"phenomenon\":\"\",\"cause\":\"\",
 
 func (e *env) hash(id string) string {
 	e.t.Helper()
-	h, err := dev.SpecHash(e.root, id)
+	hs, err := dev.ComputeHashes(e.root, id)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return h
+	return hs.Contract // 티켓 마커는 계약 해시다
 }
 
 // implemented는 id의 구현 티켓(닫힘, 현재 스펙 기준)과 병합된 구현 PR(병합 커밋 sha)을 만들고 배포 리비전에 포함시킨다.
@@ -544,7 +545,7 @@ func TestSkipConditions(t *testing.T) {
 		"티켓이 없음": {func(e *env) { e.dev.tickets = nil }, "티켓 없음"},
 		"구현 후 스펙이 바뀜": {func(e *env) {
 			writeSpec(e.t, e.root, "A", "POST /A (v2)")
-		}, "스펙이 바뀌어"},
+		}, "계약이 바뀌어"},
 		"병합된 구현 PR이 없음":     {func(e *env) { e.dev.merged = nil }, "병합 커밋을 찾지 못함"},
 		"구현 커밋이 아직 배포되지 않음": {func(e *env) { e.git.anc = map[string]bool{} }, "배포 대기"},
 	}
@@ -637,5 +638,60 @@ func TestTailKeepsTheEnd(t *testing.T) {
 	}
 	if tail("짧음", 10) != "짧음" {
 		t.Error("짧은 문자열은 그대로")
+	}
+}
+
+// 승격은 증거 원장을 함께 남긴다: 어떤 리비전을 어떤 계약·E2E 버전으로 검증했는가.
+func TestPromotionRecordsEvidenceLedger(t *testing.T) {
+	e := newEnv(t, "A")
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.specWS.dirs) != 1 {
+		t.Fatalf("승격 워크트리: %v", e.specWS.dirs)
+	}
+	r, _ := catalogAt(t, e.specWS.dirs[0]).Get("A")
+	hs, _ := dev.ComputeHashes(e.root, "A")
+	want := core.Evidence{Rev: "D1", ContractHash: hs.Contract, E2EHash: hs.E2E, At: "2026-11-18T03:04:05Z"}
+	if r.Status != core.Verified || r.Evidence == nil || *r.Evidence != want {
+		t.Errorf("승격과 함께 증거가 기록돼야 함: %+v want %+v", r.Evidence, want)
+	}
+}
+
+// E2E나 결정 기록만 바뀐 것은 재구현 사유가 아니다. 구현이 끝난 티켓은 그대로 현재이고 검증은 바뀐 E2E로 한다.
+func TestNonContractChangeStillVerifiesButContractChangeDoesNot(t *testing.T) {
+	e := newEnv(t, "A")
+	writeSpecFile(t, e.root, "A", "e2e/x_test.go", "package e2e // 보강")
+	writeSpecFile(t, e.root, "A", "decisions.md", "| 만료 | 401 |")
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.e2e.calls) != 1 || len(e.spec.merged) != 1 {
+		t.Errorf("E2E·결정 기록만 바뀌었으면 검증해 승격해야 함: calls=%v merged=%v", e.e2e.calls, e.spec.merged)
+	}
+	// 승격 증거의 E2E 해시는 바뀐 E2E 기준이다.
+	r, _ := catalogAt(t, e.specWS.dirs[0]).Get("A")
+	hs, _ := dev.ComputeHashes(e.root, "A")
+	if r.Evidence == nil || r.Evidence.E2EHash != hs.E2E {
+		t.Errorf("증거는 현재 E2E 해시여야 함: %+v vs %s", r.Evidence, hs.E2E)
+	}
+
+	e2 := newEnv(t, "A")
+	writeSpecFile(t, e2.root, "A", "contract.md", "POST /A (v2)")
+	rep, err := e2.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e2.e2e.calls) != 0 || !strings.Contains(joined(rep), "계약이 바뀌어") {
+		t.Errorf("계약이 바뀌었으면 재구현 전에는 검증하지 않음: %v", rep.Actions)
+	}
+}
+
+func writeSpecFile(t *testing.T, root, id, rel, content string) {
+	t.Helper()
+	p := filepath.Join(root, "specs", id, filepath.FromSlash(rel))
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

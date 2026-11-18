@@ -201,7 +201,7 @@ func (n *Node) ensureTickets(ctx context.Context, cat *core.Catalog, tickets []g
 		if r.Status != core.Confirmed {
 			continue
 		}
-		hash, err := SpecHash(n.Cfg.SpecRoot, r.ID)
+		hs, err := ComputeHashes(n.Cfg.SpecRoot, r.ID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", r.ID, err))
 			continue
@@ -211,8 +211,8 @@ func (n *Node) ensureTickets(ctx context.Context, cat *core.Catalog, tickets []g
 			if strings.EqualFold(latest.State, "open") {
 				continue
 			}
-			if h, _ := TicketSpecHash(latest.Body); h == hash {
-				continue // 이미 이 스펙으로 구현이 끝났다. verify 노드의 몫이다.
+			if h, _ := TicketSpecHash(latest.Body); hs.TicketCurrent(h) {
+				continue // 이미 이 계약으로 구현이 끝났다(E2E·결정 기록만 바뀐 것은 재구현 사유가 아니다). verify 노드의 몫이다.
 			}
 		}
 		if err := n.Dev.EnsureLabel(ctx, github.ReqLabel(r.ID), "요구사항 "+r.ID); err != nil {
@@ -220,7 +220,7 @@ func (n *Node) ensureTickets(ctx context.Context, cat *core.Catalog, tickets []g
 			continue
 		}
 		title := fmt.Sprintf("[%s] %s", r.ID, r.Title)
-		body := TicketBody(r, hash, n.Cfg.SpecRepo)
+		body := TicketBody(r, hs.Contract, n.Cfg.SpecRepo)
 		url, err := n.Dev.CreateIssue(ctx, title, body, LabelTicket, github.ReqLabel(r.ID))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", r.ID, err))

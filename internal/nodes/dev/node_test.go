@@ -209,18 +209,28 @@ func (e *env) run() (*Report, error) { return e.node.Run(context.Background()) }
 
 func (e *env) hash(id string) string {
 	e.t.Helper()
-	h, err := SpecHash(e.root, id)
+	hs, err := ComputeHashes(e.root, id)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return h
+	return hs.Full // 세션이 본 스펙 버전 표시(스펙의 어떤 파일이 바뀌어도 달라진다)
+}
+
+// contractHash는 티켓 마커에 쓰는 계약 해시다.
+func (e *env) contractHash(id string) string {
+	e.t.Helper()
+	hs, err := ComputeHashes(e.root, id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return hs.Contract
 }
 
 // ticket은 개발 저장소의 티켓 이슈를 만든다.
 func (e *env) ticket(num int, id, state string, extraLabels ...string) github.Issue {
 	is := github.Issue{Number: num, Title: "[" + id + "]", State: state,
 		Labels: append([]string{LabelTicket, "req:" + id}, extraLabels...),
-		Body:   TicketBody(core.Requirement{ID: id, Title: "t"}, e.hash(id), "o/spec")}
+		Body:   TicketBody(core.Requirement{ID: id, Title: "t"}, e.contractHash(id), "o/spec")}
 	e.dev.issues = append(e.dev.issues, is)
 	return is
 }
@@ -283,7 +293,7 @@ func TestTicketsAreCreatedOnlyForConfirmedRequirements(t *testing.T) {
 	if !strings.Contains(c.Title, "[A]") || !contains(c.Labels, LabelTicket) || !contains(c.Labels, "req:A") {
 		t.Errorf("티켓: %+v", c)
 	}
-	if h, ok := TicketSpecHash(c.Body); !ok || h != e.hash("A") {
+	if h, ok := TicketSpecHash(c.Body); !ok || h != e.contractHash("A") {
 		t.Errorf("티켓 본문에 현재 스펙 해시가 있어야 함: %q", c.Body)
 	}
 	if !strings.Contains(strings.Join(rep.Actions, "\n"), "티켓 #") {
@@ -319,8 +329,42 @@ func TestReimplementationTicketWhenSpecChangedAfterClose(t *testing.T) {
 	if len(e.dev.created) != 1 {
 		t.Fatalf("스펙이 바뀌면 재구현 티켓이 하나 생겨야 함: %+v (이전 #%d)", e.dev.created, old.Number)
 	}
-	if h, _ := TicketSpecHash(e.dev.created[0].Body); h != e.hash("A") || h == func() string { x, _ := TicketSpecHash(old.Body); return x }() {
+	if h, _ := TicketSpecHash(e.dev.created[0].Body); h != e.contractHash("A") || h == func() string { x, _ := TicketSpecHash(old.Body); return x }() {
 		t.Error("새 티켓은 바뀐 스펙의 해시를 가져야 함")
+	}
+}
+
+func TestNonContractSpecChangesDoNotCreateReimplementationTickets(t *testing.T) {
+	for name, change := range map[string]map[string]string{
+		"E2E만 바뀜":   {"e2e/logout_test.go": "package e2e // 보강"},
+		"결정 기록만 바뀜": {"decisions.md": "| 만료 | 401 |"},
+	} {
+		e := newEnv(t, []string{"A"})
+		e.node.Cfg.MaxConcurrent = -1
+		e.ticket(5, "A", "CLOSED")
+		writeSpec(t, e.root, "A", change)
+		noSessions(e, "착수하면 안 됨")
+		if _, err := e.run(); err != nil {
+			t.Fatal(err)
+		}
+		if len(e.dev.created) != 0 {
+			t.Errorf("%s: 계약이 그대로면 재구현 티켓을 만들면 안 됨(E2E는 audit이 현재 구현에 다시 돌린다): %+v", name, e.dev.created)
+		}
+	}
+}
+
+func TestLegacyTicketWithFullSpecHashStaysCurrentWhileSpecIsUnchanged(t *testing.T) {
+	e := newEnv(t, []string{"A"})
+	e.node.Cfg.MaxConcurrent = -1
+	// 이행 전 티켓: 마커가 스펙 전체 해시다.
+	e.dev.issues = append(e.dev.issues, github.Issue{Number: 5, State: "CLOSED", Labels: []string{LabelTicket, "req:A"},
+		Body: TicketBody(core.Requirement{ID: "A", Title: "t"}, e.hash("A"), "o/spec")})
+	noSessions(e, "착수하면 안 됨")
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.dev.created) != 0 {
+		t.Errorf("이행 전 티켓이 있는 상태에서 재구현 티켓이 쏟아지면 안 됨: %+v", e.dev.created)
 	}
 }
 

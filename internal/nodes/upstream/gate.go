@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"fmt"
+	"reflect"
 	"sort"
 
 	"github.com/pdh9523/uroboros-graph/internal/core"
@@ -12,6 +13,7 @@ import (
 //
 //   - 기준점(sourceHashes)이 PR 브랜치의 실제 기획서 해시와 같아야 한다. 다르면 제안이 적용되지 않았거나
 //     PR이 열린 뒤 기획서가 또 바뀐 것이다(병합하면 반영 안 된 변경이 기준점에 묻혀 영원히 놓친다).
+//   - 증거 원장(evidence)은 verify 노드만 쓴다. 이 PR에서 만들거나 바꿀 수 없다.
 //   - 요구사항은 삭제할 수 없다(폐기는 상태 전이다).
 //   - 상태는 upstream에게 허용된 전이(등록, 강등, 폐기)로만 바뀔 수 있고, 새 요구사항은 registered로만 시작한다.
 //     AI가 카탈로그를 직접 고쳐 확정·검증으로 올리는 것을 막는다.
@@ -49,6 +51,15 @@ func CheckPR(base, head *core.Catalog, plans map[string]string) []string {
 		from := core.Status("")
 		if existed {
 			from = br.Status
+		}
+		// 증거 원장은 verify 노드만 쓴다. AI가 만든 카탈로그 PR에서 증거를 만들거나 바꿀 수 없다:
+		// 계속 verified 이면 기준과 같아야 하고, 아니면(신규·강등·폐기) 없어야 한다.
+		var wantEvidence *core.Evidence
+		if existed && br.Status == core.Verified && hr.Status == core.Verified {
+			wantEvidence = br.Evidence
+		}
+		if !reflect.DeepEqual(wantEvidence, hr.Evidence) {
+			problems = append(problems, fmt.Sprintf("%s: 증거 원장(evidence)을 수정할 수 없다(verify 노드만 쓴다)", id))
 		}
 		if existed && from == hr.Status {
 			continue

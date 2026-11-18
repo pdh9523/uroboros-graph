@@ -99,6 +99,14 @@ type Config struct {
 	SessionTimeout   time.Duration
 	Model            string
 	PluginDirs       []string
+	Now              func() time.Time // 증거 시각(테스트용, 기본 time.Now)
+}
+
+func (c Config) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
 }
 
 func (c Config) withDefaults() Config {
@@ -138,7 +146,8 @@ func add(rep *Report, format string, a ...any) {
 // candidate는 검증할 요구사항과 근거다.
 type candidate struct {
 	Req      core.Requirement
-	Hash     string // 구현된 스펙 버전
+	Hash     string // 구현된 계약 버전(버그 티켓 마커에 쓴다)
+	Hashes   dev.Hashes
 	MergeSHA string // 구현 PR의 병합 커밋
 	Ticket   int
 }
@@ -207,12 +216,12 @@ func (n *Node) candidate(ctx context.Context, r core.Requirement, tickets []gith
 	case strings.EqualFold(latest.State, "open"):
 		return nil, fmt.Sprintf("티켓 #%d 진행 중(구현 또는 버그 수정) — 대기", latest.Number), nil
 	}
-	hash, err := dev.SpecHash(n.Cfg.SpecRoot, r.ID)
+	hs, err := dev.ComputeHashes(n.Cfg.SpecRoot, r.ID)
 	if err != nil {
 		return nil, "", err
 	}
-	if h, _ := dev.TicketSpecHash(latest.Body); h != hash {
-		return nil, "스펙이 바뀌어 재구현 대기 — 검증하지 않음", nil
+	if h, _ := dev.TicketSpecHash(latest.Body); !hs.TicketCurrent(h) {
+		return nil, "계약이 바뀌어 재구현 대기 — 검증하지 않음", nil
 	}
 	var pr *github.PR
 	for i := range merged {
@@ -230,7 +239,7 @@ func (n *Node) candidate(ctx context.Context, r core.Requirement, tickets []gith
 	if !ok {
 		return nil, fmt.Sprintf("배포 대기(구현 커밋 %s 이 배포 리비전 %s 에 없음)", short(pr.MergeSHA), short(deployed)), nil
 	}
-	return &candidate{Req: r, Hash: hash, MergeSHA: pr.MergeSHA, Ticket: latest.Number}, "", nil
+	return &candidate{Req: r, Hash: hs.Contract, Hashes: hs, MergeSHA: pr.MergeSHA, Ticket: latest.Number}, "", nil
 }
 
 func short(sha string) string {
@@ -344,7 +353,8 @@ func (n *Node) promote(ctx context.Context, c candidate, rev string) (int, error
 			return 0, err
 		}
 		// 자동 승인 가능한 엣지(verify: confirmed → verified)만 허용된다. 다른 전이는 게이트가 거부한다.
-		if err := cat.Transition(c.Req.ID, core.Verified, core.Verify, core.Auto); err != nil {
+		ev := core.Evidence{Rev: rev, ContractHash: c.Hashes.Contract, E2EHash: c.Hashes.E2E, At: n.Cfg.now().UTC().Format(time.RFC3339)}
+		if err := cat.Verify(c.Req.ID, ev, core.Verify, core.Auto); err != nil {
 			return 0, err
 		}
 		if err := cat.Save(path); err != nil {

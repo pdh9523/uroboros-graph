@@ -92,7 +92,23 @@ func (c *Catalog) Transition(id string, to Status, node Node, approval Approval)
 			return fmt.Errorf("%w: 선행 요구사항이 확정되지 않았다: %v", ErrTransition, blockers)
 		}
 	}
+	if r.Status == Verified && to != Verified {
+		r.Evidence = nil // 더는 검증된 상태가 아니므로 증거도 무효다
+	}
 	r.Status = to
+	return nil
+}
+
+// Verify는 confirmed → verified 승격과 증거 기록을 한 번에 한다. 증거 없이 승격하는 것을 막는 경로다.
+// 전이 규칙(노드·승인)은 Transition과 같다. 실패하면 카탈로그는 변경되지 않는다.
+func (c *Catalog) Verify(id string, ev Evidence, node Node, approval Approval) error {
+	if ev.Rev == "" || ev.ContractHash == "" || ev.E2EHash == "" || ev.At == "" {
+		return fmt.Errorf("증거가 불완전하다: %+v", ev)
+	}
+	if err := c.Transition(id, Verified, node, approval); err != nil {
+		return err
+	}
+	c.find(id).Evidence = &ev
 	return nil
 }
 
