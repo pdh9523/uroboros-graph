@@ -227,6 +227,16 @@ func newEnv(t *testing.T, ids ...string) *env {
 	return e
 }
 
+// key는 요구사항 id의 감사 키(개발 리비전 + 스펙 해시)다.
+func (e *env) key(id string) string {
+	e.t.Helper()
+	h, err := dev.SpecHash(e.root, id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return e.deployer.deployed + "@" + h[:8]
+}
+
 func (e *env) run() (*Report, error) { return e.node.Run(context.Background()) }
 
 func joined(rep *Report) string { return strings.Join(rep.Actions, "\n") }
@@ -283,7 +293,7 @@ func TestRegressionPassLeavesMarkerAndNoTicket(t *testing.T) {
 	if len(e.dev.created) != 0 || len(e.draft.specs) != 0 || len(e.ai.sessions) != 0 {
 		t.Errorf("통과하면 티켓·강등·AI 모두 없어야 함: %v %v %d", e.dev.created, e.draft.specs, len(e.ai.sessions))
 	}
-	if !strings.Contains(e.commentsOn(10), e2eMarker("HEAD1")) {
+	if !strings.Contains(e.commentsOn(10), e2eMarker(e.key("A"))) {
 		t.Errorf("최근 티켓에 감사 마커를 남겨야 함: %v", e.dev.commented)
 	}
 	if !strings.Contains(joined(rep), "회귀 검사 통과") {
@@ -311,7 +321,7 @@ func TestNonVerifiedAndTicketlessRequirementsAreSkipped(t *testing.T) {
 
 func TestAlreadyAuditedRevisionIsNotRepeated(t *testing.T) {
 	e := newEnv(t, "A")
-	e.dev.comments[10] = []string{e2eMarker("HEAD1"), logicMarker("HEAD1", now.Add(-time.Hour))}
+	e.dev.comments[10] = []string{e2eMarker(e.key("A")), logicMarker(e.key("A"), now.Add(-time.Hour))}
 	if _, err := e.run(); err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +329,7 @@ func TestAlreadyAuditedRevisionIsNotRepeated(t *testing.T) {
 		t.Errorf("같은 리비전은 다시 감사하지 않음(비용 0): %v %v %d", e.deployer.deploys, e.e2e.calls, len(e.ai.sessions))
 	}
 	// 같은 리비전은 간격이 한참 지나도 다시 논리 감사하지 않는다(코드가 안 바뀌었다).
-	e.dev.comments[10] = []string{e2eMarker("HEAD1"), logicMarker("HEAD1", now.Add(-72*time.Hour))}
+	e.dev.comments[10] = []string{e2eMarker(e.key("A")), logicMarker(e.key("A"), now.Add(-72*time.Hour))}
 	if _, err := e.run(); err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +351,7 @@ func TestOnlyLatestTicketMarkersCount(t *testing.T) {
 	e := newEnv(t, "A")
 	e.node.Cfg.NoLogic = true
 	e.dev.tickets = append(e.dev.tickets, github.Issue{Number: 20, State: "CLOSED", Labels: []string{dev.LabelTicket, "req:A"}})
-	e.dev.comments[10] = []string{e2eMarker("HEAD1")}
+	e.dev.comments[10] = []string{e2eMarker(e.key("A"))}
 	if _, err := e.run(); err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +401,7 @@ func TestRegressionFailureFilesBugTicketAndDemotesViaAutoMergedPR(t *testing.T) 
 		t.Errorf("자동 병합: ready=%v merged=%v", e.spec.ready, e.spec.merged)
 	}
 	// 실패한 리비전에는 '통과' 마커를 남기지 않는다.
-	if strings.Contains(e.commentsOn(10), e2eMarker("HEAD1")) {
+	if strings.Contains(e.commentsOn(10), e2eMarker(e.key("A"))) {
 		t.Error("실패했는데 통과 마커가 남음")
 	}
 	if !strings.Contains(joined(rep), "회귀 검사 실패") || !strings.Contains(joined(rep), "강등 PR #31") {
@@ -581,7 +591,7 @@ func TestLogicAuditOkLeavesMarkerWithTimestamp(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(s.Dir, ".uroboros", "spec", "specs", "A", "contract.md")); err != nil {
 		t.Error("세션이 스펙 스냅샷을 읽을 수 있어야 함")
 	}
-	if !strings.Contains(e.commentsOn(10), logicMarker("HEAD1", now)) {
+	if !strings.Contains(e.commentsOn(10), logicMarker(e.key("A"), now)) {
 		t.Errorf("논리 감사 마커(시각 포함): %v", e.dev.commented)
 	}
 	if !strings.Contains(joined(rep), "논리 감사 결함 없음") {
@@ -766,5 +776,30 @@ func TestEvidenceKeepsOnlyVerifiedEntries(t *testing.T) {
 	}
 	if len(v.Evidence) != 2 || v.Evidence[0] != "pkg/a.go:2" || v.Evidence[1] != "pkg/a.go:3-9" {
 		t.Errorf("확인된 근거만 남아야 함: %v", v.Evidence)
+	}
+}
+
+// 코드가 안 바뀌어도 스펙(특히 E2E)이 바뀌면 다시 감사한다. 바뀐 E2E를 이미 통과한 코드에 돌려 봐야 한다.
+func TestSpecChangeTriggersReaudit(t *testing.T) {
+	e := newEnv(t, "A")
+	e.node.Cfg.NoLogic = true
+	e.dev.comments[10] = []string{e2eMarker(e.key("A")), logicMarker(e.key("A"), now.Add(-72*time.Hour))}
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.e2e.calls) != 0 {
+		t.Fatal("스펙도 코드도 같으면 다시 하지 않음")
+	}
+	if err := os.WriteFile(filepath.Join(e.root, "specs", "A", "e2e", "x_test.go"), []byte("package e2e // 수정됨"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.e2e.calls) != 1 {
+		t.Errorf("E2E가 바뀌었으면 같은 리비전이라도 회귀 검사를 다시 해야 함: %v", e.e2e.calls)
+	}
+	if !strings.Contains(e.commentsOn(10), e2eMarker(e.key("A"))) {
+		t.Errorf("새 키로 마커를 남겨야 함: %v", e.dev.commented)
 	}
 }

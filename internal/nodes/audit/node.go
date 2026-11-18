@@ -243,19 +243,25 @@ func (r *run) audit(ctx context.Context, req core.Requirement) error {
 		}
 		return nil
 	}
+	// 감사 키 = 개발 리비전 + 스펙 해시. 코드가 바뀌었거나 스펙(E2E 포함)이 바뀌었을 때 다시 감사한다.
+	hash, err := dev.SpecHash(n.Cfg.SpecRoot, req.ID)
+	if err != nil {
+		return err
+	}
+	key := r.head + "@" + hash[:min(8, len(hash))]
 	comments, err := n.Dev.IssueComments(ctx, latest.Number)
 	if err != nil {
 		return err
 	}
 	e2eMark, logicMark := lastMarks(comments)
 
-	if e2eMark.rev != r.head {
-		failed, err := r.regress(ctx, req, latest)
+	if e2eMark.rev != key {
+		failed, err := r.regress(ctx, req, latest, key)
 		if err != nil || failed {
 			return err
 		}
 	}
-	if n.Cfg.NoLogic || logicMark.rev == r.head {
+	if n.Cfg.NoLogic || logicMark.rev == key {
 		return nil
 	}
 	if r.logics >= n.Cfg.MaxLogic {
@@ -266,7 +272,7 @@ func (r *run) audit(ctx context.Context, req core.Requirement) error {
 		return nil // 리비전이 바뀌었어도 최근에 감사했다
 	}
 	r.logics++
-	return r.logic(ctx, req, latest)
+	return r.logic(ctx, req, latest, key)
 }
 
 // deployment는 사이클당 한 번만 배포한다(요구사항마다 빌드·기동하지 않는다).
@@ -288,7 +294,7 @@ func (r *run) deployment(ctx context.Context) (*verify.Deployment, error) {
 }
 
 // regress는 verified 요구사항의 E2E를 현재 리비전에서 다시 돌린다. 결함이면 조치하고 failed=true를 돌려준다.
-func (r *run) regress(ctx context.Context, req core.Requirement, latest *github.Issue) (failed bool, err error) {
+func (r *run) regress(ctx context.Context, req core.Requirement, latest *github.Issue, key string) (failed bool, err error) {
 	n := r.n
 	d, err := r.deployment(ctx)
 	if err != nil {
@@ -309,7 +315,7 @@ func (r *run) regress(ctx context.Context, req core.Requirement, latest *github.
 	}
 	if res.Passed {
 		add(r.rep, "%s: 회귀 검사 통과(리비전 %s)", req.ID, short(r.head))
-		return false, n.Dev.CommentIssue(ctx, latest.Number, fmt.Sprintf("감사: 회귀 검사(E2E) 통과 — 리비전 `%s`\n\n%s", short(r.head), e2eMarker(r.head)))
+		return false, n.Dev.CommentIssue(ctx, latest.Number, fmt.Sprintf("감사: 회귀 검사(E2E) 통과 — 리비전 `%s`\n\n%s", short(r.head), e2eMarker(key)))
 	}
 	add(r.rep, "%s: 회귀 검사 실패 %d건(리비전 %s)", req.ID, len(res.Failed), short(r.head))
 	var b strings.Builder
@@ -326,7 +332,7 @@ func (r *run) regress(ctx context.Context, req core.Requirement, latest *github.
 }
 
 // logic은 AI 논리 감사 세션을 돌리고 근거가 확인된 결함만 조치한다.
-func (r *run) logic(ctx context.Context, req core.Requirement, latest *github.Issue) error {
+func (r *run) logic(ctx context.Context, req core.Requirement, latest *github.Issue, key string) error {
 	n := r.n
 	dir, _, cleanup, err := n.DevWS.Checkout(ctx, "audit/"+req.ID)
 	if err != nil {
@@ -346,7 +352,7 @@ func (r *run) logic(ctx context.Context, req core.Requirement, latest *github.Is
 	}
 	// 세션을 돌렸으면 결과와 상관없이 이 리비전은 시도한 것으로 남긴다(실패한 세션이 매 사이클 비용을 쓰지 않게).
 	mark := func(summary string) error {
-		return n.Dev.CommentIssue(ctx, latest.Number, fmt.Sprintf("감사: 논리 감사 — %s (리비전 `%s`, 세션 $%.2f)\n\n%s", summary, short(r.head), out.CostUSD, logicMarker(r.head, n.Cfg.Now())))
+		return n.Dev.CommentIssue(ctx, latest.Number, fmt.Sprintf("감사: 논리 감사 — %s (리비전 `%s`, 세션 $%.2f)\n\n%s", summary, short(r.head), out.CostUSD, logicMarker(key, n.Cfg.Now())))
 	}
 	if out.Outcome != ai.Completed {
 		add(r.rep, "%s: 논리 감사 세션이 완료되지 않음(%s) — 이 리비전은 다시 시도하지 않음", req.ID, out.Outcome)
