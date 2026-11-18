@@ -42,9 +42,11 @@ type workflow struct {
 				Default string `yaml:"default"`
 			} `yaml:"inputs"`
 		} `yaml:"workflow_dispatch"`
-		Issues      struct{ Types []string } `yaml:"issues"`
-		PullRequest struct{ Types []string } `yaml:"pull_request"`
-		Call        struct {
+		Issues       struct{ Types []string }    `yaml:"issues"`
+		PullRequest  struct{ Types []string }    `yaml:"pull_request"`
+		RepoDispatch struct{ Types []string }    `yaml:"repository_dispatch"`
+		Push         struct{ Branches []string } `yaml:"push"`
+		Call         struct {
 			Inputs map[string]struct {
 				Type     string `yaml:"type"`
 				Default  string `yaml:"default"`
@@ -477,5 +479,142 @@ func TestCycleRunScriptsAreValidBash(t *testing.T) {
 		if out, err := exec.Command(bash, "-n", p).CombinedOutput(); err != nil {
 			t.Errorf("단계 %d(%s) bash 문법 오류: %v\n%s\n---\n%s", i, s.Name, err, out, s.Run)
 		}
+	}
+}
+
+// ---- 개발 저장소 알림(repository_dispatch) ----
+
+func TestCallerAcceptsDevRepoDispatchAndPassesNodes(t *testing.T) {
+	out, w := render(t, Params{DevRepo: "o/dev"})
+	if len(w.On.RepoDispatch.Types) != 1 || w.On.RepoDispatch.Types[0] != EventType {
+		t.Errorf("호출 파일이 개발 저장소의 알림 이벤트(%s)를 받아야 함: %v", EventType, w.On.RepoDispatch.Types)
+	}
+	// 노드 선택 우선순위: 수동 입력 > 알림이 보낸 노드 > 기본. 순서가 바뀌면 수동 실행이나 알림이 무시된다.
+	n := w.Jobs["cycle"].With["nodes"]
+	i, p, d := strings.Index(n, "github.event.inputs.nodes"), strings.Index(n, "github.event.client_payload.nodes"), strings.Index(n, "'"+defaultNodes+"'")
+	if i < 0 || p < 0 || d < 0 || !(i < p && p < d) {
+		t.Errorf("nodes 표현식: %q", n)
+	}
+	_ = out
+}
+
+func renderNotify(t *testing.T, p NotifyParams) (string, workflow) {
+	t.Helper()
+	out, err := RenderNotify(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w workflow
+	if err := yaml.Unmarshal([]byte(out), &w); err != nil {
+		t.Fatalf("알림 워크플로우가 올바른 YAML이 아니다: %v\n%s", err, out)
+	}
+	return out, w
+}
+
+func TestNotifyWorkflowShapeAndEventAgreesWithCaller(t *testing.T) {
+	out, w := renderNotify(t, NotifyParams{SpecRepo: "o/spec"})
+	for _, bad := range []string{"[[", "]]", "<no value>"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("치환되지 않은 흔적 %q", bad)
+		}
+	}
+	if len(w.On.Push.Branches) != 1 || w.On.Push.Branches[0] != "main" {
+		t.Errorf("개발 저장소 main 의 push 에만 반응해야 함: %v", w.On.Push.Branches)
+	}
+	if w.Permissions["contents"] != "read" {
+		t.Errorf("권한: %v", w.Permissions)
+	}
+	j := w.Jobs["notify"]
+	if j.Env["GH_TOKEN"] != "${{ secrets.UROBOROS_TOKEN }}" || j.TimeoutMinutes <= 0 || j.TimeoutMinutes > 10 {
+		t.Errorf("토큰은 secrets 로만, 짧은 타임아웃: %v %d", j.Env, j.TimeoutMinutes)
+	}
+	if j.Env["SHA"] != "${{ github.sha }}" {
+		t.Errorf("알림에 실리는 커밋은 github.sha 여야 함: %q", j.Env["SHA"])
+	}
+	// 개발 저장소 변경은 기획서·스펙을 바꾸지 않는다. upstream·spec-drive 까지 깨우면 의미 없는 AI 비용이 든다.
+	if DevChangedNodes != "dev,verify,audit" {
+		t.Errorf("개발 저장소 변경으로 깨우는 노드: %q", DevChangedNodes)
+	}
+	run := j.Steps[0].Run
+	for _, frag := range []string{`repos/o/spec/dispatches`, `event_type="` + EventType + `"`, "client_payload[nodes]=" + DevChangedNodes, "UROBOROS_TOKEN"} {
+		if !strings.Contains(run, frag) {
+			t.Errorf("알림 스크립트에 %q 없음:\n%s", frag, run)
+		}
+	}
+	// 호출 파일이 받는 이벤트 종류와 알림이 보내는 종류가 같아야 한다(다르면 알림이 조용히 버려진다).
+	_, caller := render(t, Params{DevRepo: "o/dev"})
+	if !strings.Contains(run, `event_type="`+caller.On.RepoDispatch.Types[0]+`"`) {
+		t.Errorf("호출 파일(%v)과 알림의 이벤트 종류가 다름", caller.On.RepoDispatch.Types)
+	}
+	// 컨텍스트 값은 환경변수로만 쓴다(스크립트에 직접 끼워 넣으면 주입 표면이 된다).
+	if strings.Contains(run, "${{") {
+		t.Errorf("run 에 표현식을 직접 보간하면 안 됨: %s", run)
+	}
+}
+
+func TestNotifyCustomBranchAndNodes(t *testing.T) {
+	_, w := renderNotify(t, NotifyParams{SpecRepo: "o/spec", Branch: "release/1.0", Nodes: "verify"})
+	if w.On.Push.Branches[0] != "release/1.0" || !strings.Contains(w.Jobs["notify"].Steps[0].Run, "client_payload[nodes]=verify") {
+		t.Errorf("%v %s", w.On.Push.Branches, w.Jobs["notify"].Steps[0].Run)
+	}
+}
+
+func TestNotifyRejectsBadParams(t *testing.T) {
+	cases := map[string]NotifyParams{
+		"스펙 저장소 없음":    {},
+		"스펙 저장소 형식":    {SpecRepo: "spec"},
+		"브랜치에 따옴표":     {SpecRepo: "o/s", Branch: `m"ain`},
+		"브랜치에 셸 문자":    {SpecRepo: "o/s", Branch: "main; x"},
+		"노드에 공백":       {SpecRepo: "o/s", Nodes: "dev, verify"},
+		"노드에 셸 문자(주입)": {SpecRepo: "o/s", Nodes: "dev;rm"},
+		"노드에 따옴표":      {SpecRepo: "o/s", Nodes: `dev"`},
+		"노드 끝 쉼표":      {SpecRepo: "o/s", Nodes: "dev,"},
+	}
+	for name, p := range cases {
+		if _, err := RenderNotify(p); err == nil {
+			t.Errorf("%s: 거부돼야 함", name)
+		}
+	}
+}
+
+// 알림 스크립트를 가짜 gh 로 실제 bash 에서 돌려 호출 인자와 실패 동작을 확인한다.
+func TestNotifyScriptBehaviorInBash(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash 없음")
+	}
+	_, w := renderNotify(t, NotifyParams{SpecRepo: "o/spec"})
+	script := w.Jobs["notify"].Steps[0].Run
+	dir := t.TempDir()
+	log := filepath.Join(dir, "gh.log")
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/bash\nprintf '%s\\n' \"$*\" >> "+log+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(token string) (string, error) {
+		os.Remove(log)
+		cmd := exec.Command(bash, "-c", script)
+		cmd.Env = []string{"GH_TOKEN=" + token, "SHA=abc123", "PATH=" + dir + ":" + os.Getenv("PATH")}
+		out, err := cmd.CombinedOutput()
+		b, _ := os.ReadFile(log)
+		_ = out
+		return string(b), err
+	}
+	got, err := run("tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{"api -X POST repos/o/spec/dispatches", "event_type=" + EventType, "client_payload[nodes]=" + DevChangedNodes, "client_payload[sha]=abc123"} {
+		if !strings.Contains(got, frag) {
+			t.Errorf("gh 호출에 %q 없음: %s", frag, got)
+		}
+	}
+	if got, err := run(""); err == nil || got != "" {
+		t.Errorf("토큰이 없으면 gh 를 부르지 않고 실패해야 함(조용히 알림이 사라지면 안 된다): err=%v log=%q", err, got)
+	}
+	// 문법 검사
+	p := filepath.Join(dir, "s.sh")
+	os.WriteFile(p, []byte(script), 0o644)
+	if out, err := exec.Command(bash, "-n", p).CombinedOutput(); err != nil {
+		t.Errorf("bash 문법 오류: %v\n%s", err, out)
 	}
 }

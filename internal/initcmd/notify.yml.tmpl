@@ -1,0 +1,29 @@
+# uroboros 알림 워크플로우 — `graph init notify` 로 생성했다. 개발 저장소에 설치한다.
+# 개발 저장소의 [[ .Branch ]] 가 바뀌면(구현 PR 병합, 직접 커밋) 스펙 저장소의 순환을 바로 깨운다.
+# 이 알림이 없으면 개발 저장소의 변경은 스펙 저장소의 다음 예약 실행(최대 한 주기)까지 반영되지 않는다.
+# 설치·시크릿은 docs/actions.md 를 본다. 비용은 거의 없다(`gh api` 호출 한 번).
+name: uroboros-notify
+
+on:
+  push:
+    branches: ["[[ .Branch ]]"]
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.UROBOROS_TOKEN }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: 스펙 저장소 순환 깨우기
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::시크릿 UROBOROS_TOKEN 이 없다(스펙 저장소에 contents 쓰기 권한이 있는 토큰). 이 저장소 Settings → Secrets 에 넣는다"; exit 1; }
+          gh api -X POST "repos/[[ .SpecRepo ]]/dispatches" \
+            -f event_type="[[ .EventType ]]" \
+            -f "client_payload[nodes]=[[ .Nodes ]]" \
+            -f "client_payload[sha]=$SHA"
+          echo "스펙 저장소([[ .SpecRepo ]])에 알림을 보냈다: nodes=[[ .Nodes ]] sha=$SHA"

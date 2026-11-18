@@ -2,6 +2,7 @@
 //
 //	graph status [-spec-root .] [-spec-repo o/n] [-dev-repo o/n]   파이프라인 현황(사람을 기다리는 것 우선)
 //	graph init workflow -dev-repo o/n [-fe-repo o/n] [-out FILE]   GitHub Actions 순환 워크플로우 생성
+//	graph init notify -spec-repo o/n [-branch main] [-out FILE]    개발 저장소의 변경을 스펙 저장소 순환에 알리는 워크플로우 생성
 //	graph run upstream [-repo o/n] [-root .] [-plan-dir plan]  기획서 변경을 카탈로그 PR로 반영
 //	graph run spec-drive [-repo owner/name] [-root .]   스펙 저장소에서 spec-drive 한 사이클 실행
 //	graph run dev -spec-root S -dev-root D [-spec-repo o/n] [-dev-repo o/n]   개발 저장소에서 dev 한 사이클 실행
@@ -62,6 +63,8 @@ func run(ctx context.Context, args []string) error {
 	switch args[0] + " " + args[1] {
 	case "init workflow":
 		return initWorkflow(args[2:])
+	case "init notify":
+		return initNotify(args[2:])
 	case "run upstream":
 		return runUpstream(ctx, args[2:])
 	case "run spec-drive":
@@ -149,6 +152,33 @@ func initWorkflow(args []string) error {
 		return err
 	}
 	fmt.Printf("생성: %s\n저장소 변수 UROBOROS_ENABLED=true 로 켜기 전에는 아무것도 실행되지 않는다(킬 스위치). 시크릿·권한은 docs/actions.md 를 본다.\n", *out)
+	return nil
+}
+
+func initNotify(args []string) error {
+	fs := flag.NewFlagSet("init notify", flag.ContinueOnError)
+	specRepo := fs.String("spec-repo", "", "스펙 저장소 owner/name (필수)")
+	branch := fs.String("branch", "main", "감시할 개발 저장소 브랜치")
+	nodes := fs.String("nodes", initcmd.DevChangedNodes, "깨울 노드(쉼표로 구분)")
+	out := fs.String("out", ".github/workflows/uroboros-notify.yml", "생성할 파일")
+	force := fs.Bool("force", false, "이미 있는 파일을 덮어쓴다")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	y, err := initcmd.RenderNotify(initcmd.NotifyParams{SpecRepo: *specRepo, Branch: *branch, Nodes: *nodes})
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(*out); err == nil && !*force {
+		return fmt.Errorf("%s 가 이미 있다(덮어쓰려면 -force)", *out)
+	}
+	if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(*out, []byte(y), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("생성: %s\n개발 저장소에 시크릿 UROBOROS_TOKEN(스펙 저장소 contents 쓰기 권한)을 넣어야 동작한다. 스펙 저장소의 호출 파일은 `graph init workflow -force` 로 다시 만든다(repository_dispatch 트리거 포함). docs/actions.md 를 본다.\n", *out)
 	return nil
 }
 

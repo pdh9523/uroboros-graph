@@ -14,6 +14,16 @@ import (
 //go:embed workflow.yml.tmpl
 var workflowTmpl string
 
+//go:embed notify.yml.tmpl
+var notifyTmpl string
+
+// EventType은 개발 저장소의 알림 워크플로우가 스펙 저장소에 보내는 repository_dispatch 이벤트 종류다.
+// 호출 파일과 알림 워크플로우가 같은 값을 써야 한다.
+const EventType = "uroboros-dev-changed"
+
+// DevChangedNodes는 개발 저장소가 바뀌었을 때 깨울 노드다. 기획서·스펙은 바뀌지 않았으므로 upstream·spec-drive는 제외한다.
+const DevChangedNodes = "dev,verify,audit"
+
 // Params는 워크플로우 생성 입력이다.
 type Params struct {
 	DevRepo  string // owner/name (필수)
@@ -70,7 +80,45 @@ func Render(p Params) (string, error) {
 	var b bytes.Buffer
 	err = tmpl.Execute(&b, map[string]any{
 		"Cron": p.Cron, "DevRepo": p.DevRepo, "FERepo": feRepo, "ToolRepo": p.ToolRepo, "ToolRef": p.ToolRef,
-		"DefaultNodes": defaultNodes, "PlanDir": p.PlanDir,
+		"DefaultNodes": defaultNodes, "PlanDir": p.PlanDir, "EventType": EventType,
 	})
+	return b.String(), err
+}
+
+// NotifyParams는 개발 저장소에 설치할 알림 워크플로우 생성 입력이다.
+type NotifyParams struct {
+	SpecRepo string // owner/name (필수)
+	Branch   string // 감시할 개발 저장소 브랜치(기본 main)
+	Nodes    string // 깨울 노드(쉼표로 구분, 기본 dev,verify,audit)
+}
+
+var (
+	branchRe = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
+	nodesRe  = regexp.MustCompile(`^[a-z-]+(,[a-z-]+)*$`)
+)
+
+// RenderNotify는 개발 저장소의 변경을 스펙 저장소에 알리는 워크플로우 YAML을 만든다.
+func RenderNotify(p NotifyParams) (string, error) {
+	if p.Branch == "" {
+		p.Branch = "main"
+	}
+	if p.Nodes == "" {
+		p.Nodes = DevChangedNodes
+	}
+	if !repoRe.MatchString(p.SpecRepo) {
+		return "", fmt.Errorf("스펙 저장소는 owner/name 형식이어야 한다: %q", p.SpecRepo)
+	}
+	if !branchRe.MatchString(p.Branch) {
+		return "", fmt.Errorf("브랜치 이름에 허용되지 않는 문자가 있다: %q", p.Branch)
+	}
+	if !nodesRe.MatchString(p.Nodes) {
+		return "", fmt.Errorf("노드는 쉼표로 구분한 이름이어야 한다(공백 없이): %q", p.Nodes)
+	}
+	tmpl, err := template.New("notify").Delims("[[", "]]").Parse(notifyTmpl)
+	if err != nil {
+		return "", err
+	}
+	var b bytes.Buffer
+	err = tmpl.Execute(&b, map[string]any{"SpecRepo": p.SpecRepo, "Branch": p.Branch, "Nodes": p.Nodes, "EventType": EventType})
 	return b.String(), err
 }

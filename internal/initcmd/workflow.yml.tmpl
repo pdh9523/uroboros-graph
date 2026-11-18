@@ -15,6 +15,10 @@ on:
     types: [closed]
   pull_request:
     types: [closed]
+  # 개발 저장소의 main 이 바뀌면(구현 PR 병합 등) 개발 저장소의 알림 워크플로우(`graph init notify`)가 이 이벤트를 보낸다.
+  repository_dispatch:
+    types:
+      - [[ .EventType ]]
 
 # 한 번에 하나의 순환만 돈다(상태 파일·브랜치 충돌 방지). 대기 중인 실행은 최신 하나만 남는다.
 concurrency:
@@ -36,6 +40,6 @@ jobs:
       plan-dir: [[ .PlanDir ]]
       tool-repo: [[ .ToolRepo ]]
       tool-ref: [[ .ToolRef ]]
-      nodes: ${{ github.event.inputs.nodes || '[[ .DefaultNodes ]]' }}
+      nodes: ${{ github.event.inputs.nodes || github.event.client_payload.nodes || '[[ .DefaultNodes ]]' }}
       model: ${{ vars.UROBOROS_MODEL }}
     secrets: inherit
