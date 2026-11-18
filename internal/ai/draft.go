@@ -84,8 +84,9 @@ func (d *DraftSyncer) Sync(ctx context.Context, s DraftSpec) (string, error) {
 	return d.PRs.CreateDraftPR(ctx, s.Branch, s.Base, s.Title, s.Body)
 }
 
-// push는 브랜치를 올린다. 병합된 옛 브랜치를 막 지우고 같은 이름으로 다시 만들면 GitHub가
-// "cannot lock ref ... reference already exists" 로 거절하는 경우가 있다(실제 실행에서 관찰). 이때
+// push는 브랜치를 올린다. 같은 브랜치를 다른 실행(예: 사람이 로컬에서 돌린 순환과 Actions 순환이 겹침)이
+// 방금 만들었거나, 옛 브랜치를 지운 직후 같은 이름을 만들 때 GitHub가
+// "cannot lock ref ... reference already exists" 로 거절할 수 있다. 이때
 //   - 원격 브랜치가 이미 우리 HEAD와 같으면 올라간 것이므로 성공으로 본다.
 //   - 아니면 잠시 뒤 한 번 더 시도한다.
 //
