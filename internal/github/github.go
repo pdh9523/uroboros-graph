@@ -312,8 +312,9 @@ func (c *Client) RequiredChecks(ctx context.Context, number int) ([]CheckRun, er
 		}
 		msg := strings.TrimSpace(res.Stderr + res.Stdout)
 		if strings.Contains(msg, "Resource not accessible") {
-			// 실제 실행에서 관찰: 세분화 토큰(fine-grained PAT)에 검사 읽기 권한이 없으면 GraphQL 이 거부한다.
-			return nil, fmt.Errorf("토큰에 PR 검사를 읽을 권한이 없다(저장소 권한 Checks: Read, Commit statuses: Read 가 필요하다). 필수 상태 검사를 쓰지 않는 저장소는 dev 노드를 -required-checks off 로 실행한다: %s", msg)
+			// 실제 실행에서 관찰: 세분화 토큰(fine-grained PAT)이면 GraphQL 이 거부한다. 공식 문서의 PAT 저장소 권한 목록에는
+			// 검사 결과를 읽는 권한(Checks)이 없다(Checks 는 GitHub App 권한이다). 있는 것은 Commit statuses 뿐이다.
+			return nil, fmt.Errorf("이 토큰으로는 PR 검사 결과를 읽을 수 없다(세분화 토큰에는 Checks 권한이 없다). classic PAT(repo) 또는 GitHub App 토큰을 쓰거나, 필수 상태 검사를 쓰지 않는 저장소는 dev 노드를 -required-checks off 로 실행한다: %s", msg)
 		}
 		return nil, fmt.Errorf("필수 상태 검사를 읽지 못했다(종료 코드 %d): %s", res.ExitCode, msg)
 	}

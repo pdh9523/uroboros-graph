@@ -217,14 +217,14 @@ func TestRequiredChecksNoneRequiredIsEmptyNotError(t *testing.T) {
 	}
 }
 
-// 실제 실행에서 관찰: 세분화 토큰에 검사 읽기 권한이 없으면 GraphQL 이 거부한다. 무엇이 필요한지 알려 줘야 한다.
+// 실제 실행에서 관찰: 세분화 토큰은 GraphQL 이 거부한다(PAT 에는 Checks 권한이 없다). 어떻게 해야 하는지 알려 줘야 한다.
 func TestRequiredChecksPermissionErrorExplainsWhatIsNeeded(t *testing.T) {
 	stderr := "GraphQL: Resource not accessible by personal access token (node.statusCheckRollup.nodes.0.commit.statusCheckRollup)"
 	_, err := (&Client{R: ghResult("", stderr, 1), Repo: "o/dev"}).RequiredChecks(context.Background(), 1)
 	if err == nil {
 		t.Fatal("오류여야 함")
 	}
-	for _, frag := range []string{"Checks: Read", "Commit statuses: Read", "-required-checks off", "Resource not accessible"} {
+	for _, frag := range []string{"세분화 토큰에는 Checks 권한이 없다", "classic PAT", "GitHub App", "-required-checks off", "Resource not accessible"} {
 		if !strings.Contains(err.Error(), frag) {
 			t.Errorf("오류에 %q 가 있어야 함: %v", frag, err)
 		}

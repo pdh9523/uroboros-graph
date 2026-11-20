@@ -25,7 +25,7 @@ graph init workflow -dev-repo owner/dev [-fe-repo owner/fe] [-tool-ref v0.1.0]
 | 시크릿 | `ANTHROPIC_API_KEY` | claude 인증 **(API용, 엔터프라이즈 등)**. 구독 토큰 대신 쓸 수 있다. |
 | 변수 | `UROBOROS_ENABLED` | `true` 일 때만 실행(킬 스위치) |
 | 변수 | `UROBOROS_MODEL` | 선택. AI 세션 모델(비우면 기본값) |
-| 변수 | `UROBOROS_REQUIRED_CHECKS` | 선택. `off` 이면 dev 노드가 GitHub 필수 상태 검사를 확인하지 않는다(필수 검사를 쓰지 않거나 토큰에 검사 읽기 권한을 주지 않은 경우). 기본 `on` |
+| 변수 | `UROBOROS_REQUIRED_CHECKS` | 선택. `off` 이면 dev 노드가 GitHub 필수 상태 검사를 확인하지 않는다(필수 검사를 쓰지 않거나, 세분화 PAT 처럼 검사 결과를 읽을 수 없는 토큰을 쓸 때). 기본 `on` |
 | 변수 | `UROBOROS_DECIDERS` | 선택. 새로 결정할 것이 생겼을 때 현황 이슈에서 멘션할 GitHub 사용자명(쉼표로 구분). 비우면 멘션 없이 코멘트만 달려 **본인에게 알림이 가지 않으니** 본인 사용자명을 넣는 것을 권한다 |
 
 스펙 저장소 루트에 `verify.json`(서버 시드와 E2E 환경을 잇는 설정)과 `plan/`(기획서), `catalog.json`이 있어야 한다.
@@ -110,8 +110,8 @@ dev 노드는 AI 리뷰 전에 코드가 직접 프로젝트의 검사를 돌리
 - 명령은 PR 커밋이 체크아웃된 개발 저장소 워크트리에서 돈다. `timeout` 기본은 10분이고 넘기면 실패다.
 - **비밀로 보이는 환경변수(`token`·`secret`·`password`·`api key`·`credential`)는 지운 채 실행한다.** 검사는 AI가 쓴 코드를 실행하기 때문이다. 검사에서 토큰이 필요하면 값을 `verify.json` 이나 환경에 넣지 말고 검사가 필요로 하지 않게 설계한다.
 - GitHub 필수 상태 검사는 저장소 브랜치 보호의 *필수 상태 검사* 로 지정된 것만 본다. 검사가 끝나기 전에는 리뷰도 통과도 하지 않고 기다린다. 필수 검사가 하나도 없는 저장소는 이 부분이 건너뛰어진다.
-- **토큰 권한(실제 실행에서 확인):** 필수 상태 검사는 `gh pr checks --required` 로 읽는다. 세분화 토큰(fine-grained PAT)은 개발 저장소에 **Checks: Read-only, Commit statuses: Read-only** 권한이 있어야 한다. 없으면 GitHub이 "Resource not accessible by personal access token" 으로 거부하고, 도구는 게이트를 열지 않고 필요한 권한을 알리는 오류로 멈춘다(읽지 못한 것을 '필수 검사 없음'으로 취급하면 게이트가 조용히 열리기 때문).
-- **필수 상태 검사를 쓰지 않는 저장소**는 확인을 끌 수 있다: 저장소 변수 `UROBOROS_REQUIRED_CHECKS=off`(워크플로우 입력 `required-checks`, CLI `graph run dev -required-checks off`). 끄면 프로젝트 검사(`checks`)와 AI 리뷰만 게이트가 되고, 통과 코멘트에 필수 상태 검사를 통과했다고 적지 않는다. 기본은 `on`이다.
+- **토큰 종류(실제 실행에서 확인):** 필수 상태 검사는 `gh pr checks --required` 로 읽고 이것은 PR의 검사 결과(`statusCheckRollup`)를 GraphQL 로 가져온다. **세분화 토큰(fine-grained PAT)으로는 읽을 수 없다.** 실제로 "Resource not accessible by personal access token" 으로 거부됐고, 공식 문서의 PAT 저장소 권한 목록에는 검사 결과를 읽는 `Checks` 권한이 없다(`Checks` 는 GitHub App 권한이다. PAT 에 있는 `Commit statuses: Read` 가 이 조회에 충분한지는 확인하지 않았다). 필수 상태 검사를 쓰려면 classic PAT(`repo`) 또는 GitHub App 토큰이 필요하다(이 경로는 아직 실제로 확인하지 않았다). 읽지 못하면 도구는 게이트를 열지 않고 오류로 멈춘다(읽지 못한 것을 '필수 검사 없음'으로 취급하면 게이트가 조용히 열리기 때문).
+- **필수 상태 검사를 쓰지 않는 저장소**는 확인을 끌 수 있다: 저장소 변수 `UROBOROS_REQUIRED_CHECKS=off`(워크플로우 입력 `required-checks`, CLI `graph run dev -required-checks off`). 끄면 프로젝트 검사(`checks`)와 AI 리뷰만 게이트가 되고(세분화 PAT 를 쓰면 사실상 이쪽이다), 통과 코멘트에 필수 상태 검사를 통과했다고 적지 않는다. 기본은 `on`이다.
 - 로컬에서: `graph run dev … [-checks-config <파일>] [-required-checks on|off]`(기본 `<spec-root>/verify.json`).
 
 ## 현황 이슈와 새 결정 알림
