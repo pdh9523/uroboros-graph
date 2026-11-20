@@ -1,0 +1,65 @@
+# uroboros 스펙 PR 검사 — 재사용 워크플로우. 스펙 저장소의 호출 파일(`graph init spec-check` 로 생성)이 부른다.
+# AI를 쓰지 않는 결정론적 검사다(비용 없음). 스펙 진화의 정식 경로를 강제한다:
+#   확정·검증된 요구사항의 계약·인수 조건은 강등 없이 바꿀 수 없고, E2E·결정 기록만 바뀌는 것은 허용한다.
+# 이 검사가 병합을 막으려면 저장소의 브랜치 보호에서 이 검사를 필수로 지정한다(docs/actions.md).
+name: uroboros-spec-check
+
+on:
+  workflow_call:
+    inputs:
+      base-ref:
+        description: "PR의 병합 대상 브랜치(호출 파일의 github.base_ref)"
+        type: string
+        required: true
+      tool-repo:
+        description: "이 도구의 저장소"
+        type: string
+        default: "pdh9523/uroboros-graph"
+      tool-ref:
+        description: "빌드할 도구의 브랜치·태그(호출 파일의 uses 참조와 같게 둔다)"
+        type: string
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASE_REF: ${{ inputs.base-ref }}
+    steps:
+      - name: 필수 시크릿 확인
+        env:
+          TOKEN: ${{ secrets.UROBOROS_TOKEN }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::error::시크릿 UROBOROS_TOKEN 이 없다(비공개 도구 저장소를 내려받는 데 쓴다). 호출 파일에 secrets: inherit 가 있는지도 확인한다"; exit 1; }
+
+      # PR 이벤트의 기본 체크아웃은 병합 결과(HEAD)다. merge-base 를 구하려면 전체 이력이 필요하다.
+      - name: 스펙 저장소 체크아웃
+        uses: actions/checkout@v4
+        with:
+          path: spec
+          fetch-depth: 0
+      - name: 도구 체크아웃
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.tool-repo }}
+          ref: ${{ inputs.tool-ref }}
+          path: tool
+          token: ${{ secrets.UROBOROS_TOKEN }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tool/go.mod
+          cache-dependency-path: tool/go.sum
+      - name: graph 빌드
+        run: cd tool && go build -o ../graph ./cmd/graph
+
+      - name: 스펙 PR 검사
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          ./graph check spec-pr -root spec -base "origin/$BASE_REF" -head HEAD 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"

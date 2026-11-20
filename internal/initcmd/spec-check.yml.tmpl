@@ -1,0 +1,20 @@
+# uroboros 스펙 PR 검사 호출 파일 — `graph init spec-check` 로 생성했다. 검사 로직은 도구 저장소의 재사용 워크플로우에 있다.
+# AI를 쓰지 않는 결정론적 검사라 비용이 없다. 병합을 막으려면 브랜치 보호에서 이 검사(check)를 필수로 지정한다. docs/actions.md 를 본다.
+name: uroboros-spec-check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # 도구 버전은 uses 의 ref 와 tool-ref 를 같게 고정한다(태그 권장).
+    uses: [[ .ToolRepo ]]/.github/workflows/spec-check.yml@[[ .ToolRef ]]
+    with:
+      base-ref: ${{ github.base_ref }}
+      tool-repo: [[ .ToolRepo ]]
+      tool-ref: [[ .ToolRef ]]
+    secrets: inherit

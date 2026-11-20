@@ -17,6 +17,9 @@ var workflowTmpl string
 //go:embed notify.yml.tmpl
 var notifyTmpl string
 
+//go:embed spec-check.yml.tmpl
+var specCheckTmpl string
+
 // EventType은 개발 저장소의 알림 워크플로우가 스펙 저장소에 보내는 repository_dispatch 이벤트 종류다.
 // 호출 파일과 알림 워크플로우가 같은 값을 써야 한다.
 const EventType = "uroboros-dev-changed"
@@ -120,5 +123,34 @@ func RenderNotify(p NotifyParams) (string, error) {
 	}
 	var b bytes.Buffer
 	err = tmpl.Execute(&b, map[string]any{"SpecRepo": p.SpecRepo, "Branch": p.Branch, "Nodes": p.Nodes, "EventType": EventType})
+	return b.String(), err
+}
+
+// SpecCheckParams는 스펙 저장소에 설치할 스펙 PR 검사 호출 파일 생성 입력이다.
+type SpecCheckParams struct {
+	ToolRepo string // 도구 저장소 owner/name
+	ToolRef  string // 도구 저장소의 브랜치·태그
+}
+
+// RenderSpecCheck는 스펙 PR 검사(graph check spec-pr)를 부르는 호출 파일 YAML을 만든다.
+func RenderSpecCheck(p SpecCheckParams) (string, error) {
+	if p.ToolRepo == "" {
+		p.ToolRepo = "pdh9523/uroboros-graph"
+	}
+	if p.ToolRef == "" {
+		p.ToolRef = "main"
+	}
+	if !repoRe.MatchString(p.ToolRepo) {
+		return "", fmt.Errorf("도구 저장소는 owner/name 형식이어야 한다: %q", p.ToolRepo)
+	}
+	if strings.ContainsAny(p.ToolRef, " \t\n\"'$`@{}") {
+		return "", fmt.Errorf("ref에 공백이나 셸 특수문자가 있다")
+	}
+	tmpl, err := template.New("spec-check").Delims("[[", "]]").Parse(specCheckTmpl)
+	if err != nil {
+		return "", err
+	}
+	var b bytes.Buffer
+	err = tmpl.Execute(&b, map[string]any{"ToolRepo": p.ToolRepo, "ToolRef": p.ToolRef})
 	return b.String(), err
 }

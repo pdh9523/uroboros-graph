@@ -136,6 +136,13 @@
 
 **증거 원장.** verify의 승격 PR이 카탈로그의 `evidence: {rev, contractHash, e2eHash, at}` 를 함께 남긴다(`core.Catalog.Verify` — 증거 없이 승격하는 경로가 없다). 불변식: 증거는 `verified` 일 때만 있고(로드 시 검사), verified 가 아니게 되면 전이가 지운다. 이행 전의 verified 는 증거 없이 유효하다. upstream의 카탈로그 PR 게이트는 AI가 증거를 만들거나 바꾸거나 강등 후에 남겨 두는 것을 거부한다(spec-drive 게이트는 카탈로그 전체 비교라 이미 막는다).
 
+## 스펙 PR 가드 (재설계 2단계)
+`graph check spec-pr`(`internal/check`)는 스펙 저장소 PR의 병합 안전성을 결정론적으로 검사한다. `FromGit`이 두 커밋의 **merge-base** 에서 변경 파일(`--name-status --no-renames`)과 양쪽 카탈로그를 읽고, 순수 함수 `SpecPR`이 판정한다.
+- **파일 분류**(`dev.ClassifySpecFile`)에 따라 요구사항의 **base 상태**가 confirmed·verified 일 때: 계약 변경은 head 상태가 reconfirm 또는 deprecated(강등·폐기 동반)일 때만 허용, E2E·결정 기록 변경은 허용하고 어떤 경로로 들어왔는지 노트로 남긴다. deprecated 의 스펙은 삭제만 허용, 카탈로그에 없는 요구사항의 스펙은 거부. registered·reconfirm 은 자유롭게(spec-drive가 쓴다).
+- **카탈로그 변경:** 요구사항 삭제 금지, 전이는 '어떤 노드든 사람의 승인으로 할 수 있는 엣지'여야 함(AI가 만든 허용되지 않은 전이 차단), verified 로 올릴 때 증거 필수, 계속 verified 면 증거 불변, verified 가 아니면 증거 없음.
+- 이 가드는 PR을 만든 주체를 모른다. 허용 판단이 파일과 상태만으로 결정되므로 사람의 우회와 AI의 우회를 같은 규칙으로 막는다. 정상 파이프라인 PR(verify 승격, audit 강등, upstream 강등·등록, spec-drive 확정·재확정)이 통과하는 것을 테스트로 고정했다.
+- 병합을 막는 것은 브랜치 보호의 필수 상태 검사다(가드는 PR에 결과를 표시한다). 알려진 한계: 필수로 지정하지 않으면 사람이 ✗를 무시하고 병합할 수 있다.
+
 ## audit 구현 메모
 verify는 구현 직후 한 번만 검증하므로 이후 다른 요구사항의 변경으로 생긴 회귀를 잡지 못한다. audit는 `verified` 요구사항을 다시 확인한다. `graph run audit -spec-root S -dev-root D`.
 

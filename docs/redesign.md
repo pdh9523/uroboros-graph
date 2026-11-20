@@ -66,7 +66,7 @@
 | 단계 | 내용 | 크기 |
 |---|---|---|
 | 1 ✅ | 해시 분리(`contractHash`·`e2eHash`·`notesHash`)와 카탈로그 증거 원장. dev 티켓 마커는 `contractHash`만, 기존 티켓은 옛 해시도 허용(이행) — 구현됨, [design.md](design.md#스펙-해시-분리와-증거-원장-재설계-1단계) | 중 |
-| 2 | 스펙 PR 가드 `graph check spec-pr`: 변경 파일 분류, `verified`·`confirmed`의 계약·인수 조건 변경이 강등 전이 없이 들어오면 실패. 스펙 저장소용 PR 검사 워크플로우 생성 | 중 |
+| 2 ✅ | 스펙 PR 가드 `graph check spec-pr`: 변경 파일 분류, `verified`·`confirmed`의 계약·인수 조건 변경이 강등 전이 없이 들어오면 실패. 스펙 저장소용 PR 검사 워크플로우 생성 | 중 |
 | 3 | 결정 모델(`internal/decisions`)과 현황 이슈 갱신, 새 결정 알림(멘션), `deciders` 설정 | 중 |
 | 4 | dev 결정론적 게이트(`checks` 실행, GitHub 필수 검사 존중) | 중 |
 | 5 | 간헐 실패 통제(verify·audit: 실패 시 같은 리비전에서 한 번 재실행, 통과하면 간헐로 기록) | 소 |

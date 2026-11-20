@@ -3,6 +3,8 @@
 //	graph status [-spec-root .] [-spec-repo o/n] [-dev-repo o/n]   파이프라인 현황(사람을 기다리는 것 우선)
 //	graph init workflow -dev-repo o/n [-fe-repo o/n] [-out FILE]   GitHub Actions 순환 워크플로우 생성
 //	graph init notify -spec-repo o/n [-branch main] [-out FILE]    개발 저장소의 변경을 스펙 저장소 순환에 알리는 워크플로우 생성
+//	graph init spec-check [-tool-ref v0.1.0] [-out FILE]        스펙 PR 검사(PR 가드) 호출 파일 생성
+//	graph check spec-pr -root . -base origin/main [-head HEAD]   스펙 PR이 병합돼도 안전한지 결정론적으로 검사
 //	graph run upstream [-repo o/n] [-root .] [-plan-dir plan]  기획서 변경을 카탈로그 PR로 반영
 //	graph run spec-drive [-repo owner/name] [-root .]   스펙 저장소에서 spec-drive 한 사이클 실행
 //	graph run dev -spec-root S -dev-root D [-spec-repo o/n] [-dev-repo o/n]   개발 저장소에서 dev 한 사이클 실행
@@ -27,6 +29,7 @@ import (
 
 	"github.com/pdh9523/uroboros-graph/internal/adapters/localgo"
 	"github.com/pdh9523/uroboros-graph/internal/ai"
+	"github.com/pdh9523/uroboros-graph/internal/check"
 	"github.com/pdh9523/uroboros-graph/internal/core"
 	"github.com/pdh9523/uroboros-graph/internal/execx"
 	"github.com/pdh9523/uroboros-graph/internal/github"
@@ -65,6 +68,10 @@ func run(ctx context.Context, args []string) error {
 		return initWorkflow(args[2:])
 	case "init notify":
 		return initNotify(args[2:])
+	case "init spec-check":
+		return initSpecCheck(args[2:])
+	case "check spec-pr":
+		return checkSpecPR(ctx, args[2:])
 	case "run upstream":
 		return runUpstream(ctx, args[2:])
 	case "run spec-drive":
@@ -179,6 +186,55 @@ func initNotify(args []string) error {
 		return err
 	}
 	fmt.Printf("생성: %s\n개발 저장소에 시크릿 UROBOROS_TOKEN(스펙 저장소 contents 쓰기 권한)을 넣어야 동작한다. 스펙 저장소의 호출 파일은 `graph init workflow -force` 로 다시 만든다(repository_dispatch 트리거 포함). docs/actions.md 를 본다.\n", *out)
+	return nil
+}
+
+func initSpecCheck(args []string) error {
+	fs := flag.NewFlagSet("init spec-check", flag.ContinueOnError)
+	toolRepo := fs.String("tool-repo", "pdh9523/uroboros-graph", "이 도구의 저장소")
+	toolRef := fs.String("tool-ref", "main", "도구의 브랜치·태그(재현성을 위해 태그 고정을 권장)")
+	out := fs.String("out", ".github/workflows/uroboros-spec-check.yml", "생성할 파일")
+	force := fs.Bool("force", false, "이미 있는 파일을 덮어쓴다")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	y, err := initcmd.RenderSpecCheck(initcmd.SpecCheckParams{ToolRepo: *toolRepo, ToolRef: *toolRef})
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(*out); err == nil && !*force {
+		return fmt.Errorf("%s 가 이미 있다(덮어쓰려면 -force)", *out)
+	}
+	if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(*out, []byte(y), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("생성: %s\n스펙 저장소에 시크릿 UROBOROS_TOKEN 이 있어야 한다(도구 저장소를 내려받는 데 쓴다). 병합을 막으려면 브랜치 보호에서 이 검사(check)를 필수로 지정한다. docs/actions.md 를 본다.\n", *out)
+	return nil
+}
+
+func checkSpecPR(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("check spec-pr", flag.ContinueOnError)
+	root := fs.String("root", ".", "스펙 저장소 클론 경로(전체 이력이 필요하다)")
+	base := fs.String("base", "origin/main", "병합 대상 브랜치(예: origin/main)")
+	head := fs.String("head", "HEAD", "PR의 커밋")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(*root)
+	if err != nil {
+		return err
+	}
+	res, err := check.FromGit(ctx, execx.OS{}, abs, *base, *head)
+	if err != nil {
+		return err
+	}
+	fmt.Print(res.Summary())
+	if !res.OK() {
+		return errors.New("스펙 PR 검사 실패")
+	}
 	return nil
 }
 
