@@ -384,7 +384,7 @@ func TestCycleNodeCommands(t *testing.T) {
 	}
 	for k, want := range map[string]string{
 		"DEV_REPO": "${{ inputs.dev-repo }}", "FE_REPO": "${{ inputs.fe-repo }}", "PLAN_DIR": "${{ inputs.plan-dir }}",
-		"MODEL": "${{ inputs.model }}", "NODES": "${{ inputs.nodes }}", "SPEC_REPO": "${{ github.repository }}",
+		"MODEL": "${{ inputs.model }}", "NODES": "${{ inputs.nodes }}", "SPEC_REPO": "${{ github.repository }}", "DECIDERS": "${{ inputs.deciders }}",
 	} {
 		if j.Env[k] != want {
 			t.Errorf("env %s = %q, want %q", k, j.Env[k], want)

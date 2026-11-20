@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pdh9523/uroboros-graph/internal/execx"
 )
@@ -19,6 +20,8 @@ type Issue struct {
 	State  string
 	URL    string
 	Labels []string
+	// CreatedAt은 생성 시각이다(알 수 없으면 zero). 사람이 얼마나 기다렸는지 보여 주는 데 쓴다.
+	CreatedAt time.Time
 }
 
 type PR struct {
@@ -32,6 +35,17 @@ type PR struct {
 	State    string
 	URL      string
 	Labels   []string
+	// CreatedAt은 생성 시각이다(알 수 없으면 zero).
+	CreatedAt time.Time
+}
+
+// parseTime은 gh 의 RFC 3339 시각을 읽는다. 비어 있거나 형식이 다르면 zero(표시용이라 오류로 삼지 않는다).
+func parseTime(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
 
 // Client는 한 저장소("owner/name")에 대한 gh 호출을 담당한다.
@@ -61,24 +75,25 @@ func names(ls []ghLabel) []string {
 func (c *Client) ListIssues(ctx context.Context, state string, labels ...string) ([]Issue, error) {
 	// 주의: gh의 --label 필터는 검색 인덱스를 써서 생성 후 수 초간 결과에 안 나온다(실측 4~6초).
 	// 착수 차단 판단이 이 조회에 달려 있으므로 전부 가져와 클라이언트에서 거른다.
-	out, err := c.gh(ctx, "issue", "list", "--state", state, "--limit", "500", "--json", "number,title,body,state,url,labels")
+	out, err := c.gh(ctx, "issue", "list", "--state", state, "--limit", "500", "--json", "number,title,body,state,url,labels,createdAt")
 	if err != nil {
 		return nil, err
 	}
 	var raw []struct {
-		Number int       `json:"number"`
-		Title  string    `json:"title"`
-		Body   string    `json:"body"`
-		State  string    `json:"state"`
-		URL    string    `json:"url"`
-		Labels []ghLabel `json:"labels"`
+		Number    int       `json:"number"`
+		Title     string    `json:"title"`
+		Body      string    `json:"body"`
+		State     string    `json:"state"`
+		URL       string    `json:"url"`
+		Labels    []ghLabel `json:"labels"`
+		CreatedAt string    `json:"createdAt"`
 	}
 	if err := json.Unmarshal([]byte(out), &raw); err != nil {
 		return nil, fmt.Errorf("이슈 목록 파싱: %w", err)
 	}
 	res := make([]Issue, 0, len(raw))
 	for _, r := range raw {
-		is := Issue{r.Number, r.Title, r.Body, r.State, r.URL, names(r.Labels)}
+		is := Issue{Number: r.Number, Title: r.Title, Body: r.Body, State: r.State, URL: r.URL, Labels: names(r.Labels), CreatedAt: parseTime(r.CreatedAt)}
 		if hasAll(is.Labels, labels) {
 			res = append(res, is)
 		}
@@ -129,6 +144,12 @@ func (c *Client) IssueComments(ctx context.Context, number int) ([]string, error
 		res[i] = cm.Body
 	}
 	return res, nil
+}
+
+// EditIssueBody는 이슈 본문을 바꾼다.
+func (c *Client) EditIssueBody(ctx context.Context, number int, body string) error {
+	_, err := c.gh(ctx, "issue", "edit", strconv.Itoa(number), "--body", body)
+	return err
 }
 
 func (c *Client) AddIssueLabel(ctx context.Context, number int, label string) error {
@@ -214,7 +235,7 @@ func NumberFromURL(url string) (int, error) {
 // ListPRs는 PR을 조회한다. state: open|closed|merged|all
 func (c *Client) ListPRs(ctx context.Context, state string) ([]PR, error) {
 	out, err := c.gh(ctx, "pr", "list", "--state", state, "--limit", "500",
-		"--json", "number,title,headRefName,headRefOid,isDraft,state,url,labels,mergeCommit")
+		"--json", "number,title,headRefName,headRefOid,isDraft,state,url,labels,mergeCommit,createdAt")
 	if err != nil {
 		return nil, err
 	}
@@ -226,17 +247,18 @@ func (c *Client) ListPRs(ctx context.Context, state string) ([]PR, error) {
 		Merge  *struct {
 			Oid string `json:"oid"`
 		} `json:"mergeCommit"`
-		Draft  bool      `json:"isDraft"`
-		State  string    `json:"state"`
-		URL    string    `json:"url"`
-		Labels []ghLabel `json:"labels"`
+		Draft     bool      `json:"isDraft"`
+		State     string    `json:"state"`
+		URL       string    `json:"url"`
+		Labels    []ghLabel `json:"labels"`
+		CreatedAt string    `json:"createdAt"`
 	}
 	if err := json.Unmarshal([]byte(out), &raw); err != nil {
 		return nil, fmt.Errorf("PR 목록 파싱: %w", err)
 	}
 	res := make([]PR, len(raw))
 	for i, r := range raw {
-		pr := PR{Number: r.Number, Title: r.Title, Head: r.Head, SHA: r.SHA, Draft: r.Draft, State: r.State, URL: r.URL, Labels: names(r.Labels)}
+		pr := PR{Number: r.Number, Title: r.Title, Head: r.Head, SHA: r.SHA, Draft: r.Draft, State: r.State, URL: r.URL, Labels: names(r.Labels), CreatedAt: parseTime(r.CreatedAt)}
 		if r.Merge != nil {
 			pr.MergeSHA = r.Merge.Oid
 		}

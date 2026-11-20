@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pdh9523/uroboros-graph/internal/execx"
 )
@@ -16,13 +17,13 @@ func fakeGH(out string) (*Client, *execx.Fake) {
 
 func TestListIssuesParsesAndPassesFilters(t *testing.T) {
 	c, f := fakeGH(`[
-	 {"number":7,"title":"Q","body":"b","state":"OPEN","url":"u","labels":[{"name":"question"},{"name":"req:LOGIN-1"}]},
+	 {"number":7,"title":"Q","body":"b","state":"OPEN","url":"u","labels":[{"name":"question"},{"name":"req:LOGIN-1"}],"createdAt":"2026-11-18T12:34:56Z"},
 	 {"number":8,"title":"bug","body":"","state":"OPEN","url":"u8","labels":[{"name":"bug"}]}]`)
 	got, err := c.ListIssues(context.Background(), "open", "question")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Issue{{7, "Q", "b", "OPEN", "u", []string{"question", "req:LOGIN-1"}}}
+	want := []Issue{{Number: 7, Title: "Q", Body: "b", State: "OPEN", URL: "u", Labels: []string{"question", "req:LOGIN-1"}, CreatedAt: time.Date(2026, 11, 18, 12, 34, 56, 0, time.UTC)}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("라벨은 클라이언트에서 걸러야 한다: got %+v", got)
 	}
@@ -134,5 +135,34 @@ func TestMergePRSquashesAndDeletesBranch(t *testing.T) {
 		if !strings.Contains(line, frag) {
 			t.Errorf("호출에 %q 없음: %s", frag, line)
 		}
+	}
+}
+
+func TestCreatedAtIsParsedLeniently(t *testing.T) {
+	c, f := fakeGH(`[{"number":1,"title":"a","headRefName":"b","labels":[],"createdAt":"2026-11-18T01:02:03Z"},
+	                  {"number":2,"title":"b","headRefName":"c","labels":[]},
+	                  {"number":3,"title":"c","headRefName":"d","labels":[],"createdAt":"어제"}]`)
+	prs, err := c.ListPRs(context.Background(), "open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !prs[0].CreatedAt.Equal(time.Date(2026, 11, 18, 1, 2, 3, 0, time.UTC)) {
+		t.Errorf("PR 생성 시각: %v", prs[0].CreatedAt)
+	}
+	if !prs[1].CreatedAt.IsZero() || !prs[2].CreatedAt.IsZero() {
+		t.Errorf("없거나 형식이 다르면 zero 이고 조회가 실패하면 안 됨: %v %v", prs[1].CreatedAt, prs[2].CreatedAt)
+	}
+	if !strings.Contains(f.Lines()[0], "createdAt") {
+		t.Errorf("createdAt 을 요청해야 함: %s", f.Lines()[0])
+	}
+}
+
+func TestEditIssueBody(t *testing.T) {
+	c, f := fakeGH("")
+	if err := c.EditIssueBody(context.Background(), 9, "새 본문 --with-flag"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Lines()[0]; got != "gh issue edit 9 --body 새 본문 --with-flag -R o/spec" {
+		t.Errorf("호출: %s", got)
 	}
 }

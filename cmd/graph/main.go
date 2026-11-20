@@ -1,6 +1,6 @@
 // graph는 자율 그래프 주도 개발의 실행 진입점이다.
 //
-//	graph status [-spec-root .] [-spec-repo o/n] [-dev-repo o/n]   파이프라인 현황(사람을 기다리는 것 우선)
+//	graph status [-spec-root .] [-spec-repo o/n] [-dev-repo o/n] [-publish [-deciders a,b]]   파이프라인 현황(사람을 기다리는 것 우선), -publish 면 현황 이슈 갱신과 새 결정 알림
 //	graph init workflow -dev-repo o/n [-fe-repo o/n] [-out FILE]   GitHub Actions 순환 워크플로우 생성
 //	graph init notify -spec-repo o/n [-branch main] [-out FILE]    개발 저장소의 변경을 스펙 저장소 순환에 알리는 워크플로우 생성
 //	graph init spec-check [-tool-ref v0.1.0] [-out FILE]        스펙 PR 검사(PR 가드) 호출 파일 생성
@@ -103,7 +103,13 @@ func runStatus(ctx context.Context, args []string) error {
 	specRepo := fs.String("spec-repo", "", "스펙 저장소 owner/name (비우면 spec-root의 원격에서 추정)")
 	devRepo := fs.String("dev-repo", "", "개발 저장소 owner/name (비우면 개발 저장소 현황은 생략)")
 	specBase := fs.String("spec-base", "main", "스펙 저장소 기준 브랜치(카탈로그를 origin/<base>에서 읽는다)")
+	publish := fs.Bool("publish", false, "스펙 저장소의 현황 이슈를 갱신하고 새로 생긴 결정을 코멘트로 알린다")
+	decidersCSV := fs.String("deciders", "", "새 결정을 알릴 때 멘션할 GitHub 사용자명(쉼표로 구분, -publish 일 때)")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	deciders, err := status.ParseDeciders(*decidersCSV)
+	if err != nil {
 		return err
 	}
 	absSpec, err := filepath.Abs(*specRoot)
@@ -129,6 +135,24 @@ func runStatus(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Print(rep.Markdown())
+	if *publish {
+		// 표준 출력은 Actions 실행 요약에 붙으므로 갱신 결과는 표준 오류로 낸다.
+		res, err := status.Publish(ctx, &github.Client{R: r, Repo: *specRepo}, rep, deciders)
+		if err != nil {
+			return err
+		}
+		switch {
+		case res.Created:
+			fmt.Fprintf(os.Stderr, "현황 이슈 #%d 생성\n", res.Number)
+		case res.Updated:
+			fmt.Fprintf(os.Stderr, "현황 이슈 #%d 갱신\n", res.Number)
+		default:
+			fmt.Fprintf(os.Stderr, "현황 이슈 #%d 변경 없음\n", res.Number)
+		}
+		if len(res.Notified) > 0 {
+			fmt.Fprintf(os.Stderr, "새 결정 %d건 알림\n", len(res.Notified))
+		}
+	}
 	return nil
 }
 

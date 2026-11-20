@@ -136,6 +136,13 @@
 
 **증거 원장.** verify의 승격 PR이 카탈로그의 `evidence: {rev, contractHash, e2eHash, at}` 를 함께 남긴다(`core.Catalog.Verify` — 증거 없이 승격하는 경로가 없다). 불변식: 증거는 `verified` 일 때만 있고(로드 시 검사), verified 가 아니게 되면 전이가 지운다. 이행 전의 verified 는 증거 없이 유효하다. upstream의 카탈로그 PR 게이트는 AI가 증거를 만들거나 바꾸거나 강등 후에 남겨 두는 것을 거부한다(spec-drive 게이트는 카탈로그 전체 비교라 이미 막는다).
 
+## 결정 모델과 현황 이슈 (재설계 3단계)
+`status.Report.Decisions()`가 사람을 기다리는 모든 것을 한 형식(`Decision{Key, Kind, Item, What, Then}`)으로 모은다. 종류는 확인(`need-human`, 순환이 멈춤) → 답변(질문 이슈, AI가 멈춤) → 병합(`gate-passed` PR) 순으로 시급하고, 같은 종류에서는 오래 기다린 것이 먼저다. `Then`은 PR 브랜치(`catalog/`·`spec/`·`dev/`)별로 병합하면 무엇이 이어지는지 알려 준다. 키는 `종류:owner/name#번호`라 저장소가 다르면 번호가 같아도 구별된다.
+
+`status.Publish`는 스펙 저장소의 현황 이슈(라벨 `uroboros-status`)를 갱신한다. 상태 저장소를 따로 두지 않는다: **알림을 이미 보낸 결정의 키를 본문 끝 마커**(`<!-- uroboros:status notified=k1,k2 -->`)에 남긴다. 흐름: 이슈 확보(없으면 마커 비워 생성) → 마커에 없는 키가 있으면 결정자를 멘션한 코멘트 → 본문 수정(새 마커). 코멘트가 먼저라 도중 실패는 알림을 잃지 않고 중복하는 쪽이다. 본문은 입력이 같으면 같도록(실행 시각 없음) 만들어 변화가 없으면 이슈를 수정하지 않는다. 제목처럼 AI·사람이 쓴 텍스트는 `@`를 영폭 공백으로 끊고 표 구분자·줄바꿈을 정규화해 넣는다(의도치 않은 멘션·표 깨짐 방지). `PR`·이슈 생성 시각(`createdAt`)을 GitHub 어댑터가 함께 읽는다.
+
+알려진 한계: 결정자를 멘션하는 것이 알림의 전부다(담당자 지정·이메일 외 채널 없음). 현황은 순환 마지막 단계에서만 갱신되므로 이벤트가 없으면 최대 한 주기 늦는다.
+
 ## 스펙 PR 가드 (재설계 2단계)
 `graph check spec-pr`(`internal/check`)는 스펙 저장소 PR의 병합 안전성을 결정론적으로 검사한다. `FromGit`이 두 커밋의 **merge-base** 에서 변경 파일(`--name-status --no-renames`)과 양쪽 카탈로그를 읽고, 순수 함수 `SpecPR`이 판정한다.
 - **파일 분류**(`dev.ClassifySpecFile`)에 따라 요구사항의 **base 상태**가 confirmed·verified 일 때: 계약 변경은 head 상태가 reconfirm 또는 deprecated(강등·폐기 동반)일 때만 허용, E2E·결정 기록 변경은 허용하고 어떤 경로로 들어왔는지 노트로 남긴다. deprecated 의 스펙은 삭제만 허용, 카탈로그에 없는 요구사항의 스펙은 거부. registered·reconfirm 은 자유롭게(spec-drive가 쓴다).

@@ -33,6 +33,10 @@ on:
         description: "AI 세션 모델(비우면 기본값)"
         type: string
         default: ""
+      deciders:
+        description: "새로 결정할 것이 생겼을 때 멘션할 GitHub 사용자명(쉼표로 구분, 비우면 멘션 없이 코멘트만)"
+        type: string
+        default: ""
 
 permissions:
   contents: read # 실제 쓰기는 UROBOROS_TOKEN 으로 한다
@@ -51,6 +55,7 @@ jobs:
       PLAN_DIR: ${{ inputs.plan-dir }}
       MODEL: ${{ inputs.model }}
       NODES: ${{ inputs.nodes }}
+      DECIDERS: ${{ inputs.deciders }}
     steps:
       # claude 인증은 구독 토큰(`claude setup-token`) 또는 API 키 중 하나면 된다. 값이 있는 것 하나만 내보낸다.
       # 둘 다 비워 둔 채 환경에 넣으면 CLI가 빈 값을 인증으로 오인할 수 있고, 둘 다 있으면 의도치 않은 API 과금이 날 수 있다.
@@ -174,7 +179,8 @@ jobs:
           exit "$rc"
 
       # 진행 현황: 사람이 이슈와 PR을 일일이 열어 보지 않아도 무엇이 사람을 기다리는지 보여 준다.
+      # 실행 요약에 붙이고, 스펙 저장소의 현황 이슈(하나)를 갱신하며 새로 생긴 결정은 코멘트로 알린다(-publish).
       - name: 현황
         if: ${{ !cancelled() }}
         shell: bash
-        run: ./graph status -spec-root spec -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" >> "$GITHUB_STEP_SUMMARY"
+        run: ./graph status -spec-root spec -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" -publish -deciders "$DECIDERS" >> "$GITHUB_STEP_SUMMARY"

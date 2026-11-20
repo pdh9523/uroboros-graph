@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/pdh9523/uroboros-graph/internal/core"
 	"github.com/pdh9523/uroboros-graph/internal/execx"
@@ -36,6 +37,12 @@ type Item struct {
 	URL    string
 	Req    string // 요구사항 ID(라벨 req:<ID>)
 	Draft  bool
+	// FullRepo는 owner/name 이다(결정을 식별하는 안정적인 키에 쓴다).
+	FullRepo string
+	// Head는 PR의 브랜치다(이슈는 비어 있다). 병합하면 무엇이 이어지는지 알려 주는 데 쓴다.
+	Head string
+	// Since는 생성 시각이다(알 수 없으면 zero). 사람이 기다린 시작 시점으로 보여 준다.
+	Since time.Time
 }
 
 type Report struct {
@@ -77,7 +84,7 @@ func Build(ctx context.Context, cat *core.Catalog, sources ...NamedSource) (*Rep
 			return nil, fmt.Errorf("%s 저장소 이슈 조회: %w", s.Name, err)
 		}
 		for _, is := range issues {
-			it := Item{Repo: s.Name, Kind: "이슈", Number: is.Number, Title: is.Title, URL: is.URL, Req: github.ReqIDFromLabels(is.Labels)}
+			it := Item{Repo: s.Name, FullRepo: s.Repo, Kind: "이슈", Number: is.Number, Title: is.Title, URL: is.URL, Req: github.ReqIDFromLabels(is.Labels), Since: is.CreatedAt}
 			switch {
 			case has(is.Labels, github.LabelNeedHuman):
 				rep.NeedsHuman = append(rep.NeedsHuman, it)
@@ -90,7 +97,7 @@ func Build(ctx context.Context, cat *core.Catalog, sources ...NamedSource) (*Rep
 			return nil, fmt.Errorf("%s 저장소 PR 조회: %w", s.Name, err)
 		}
 		for _, pr := range prs {
-			it := Item{Repo: s.Name, Kind: "PR", Number: pr.Number, Title: pr.Title, URL: pr.URL, Req: github.ReqIDFromLabels(pr.Labels), Draft: pr.Draft}
+			it := Item{Repo: s.Name, FullRepo: s.Repo, Kind: "PR", Number: pr.Number, Title: pr.Title, URL: pr.URL, Req: github.ReqIDFromLabels(pr.Labels), Draft: pr.Draft, Head: pr.Head, Since: pr.CreatedAt}
 			switch {
 			case has(pr.Labels, github.LabelNeedHuman):
 				rep.NeedsHuman = append(rep.NeedsHuman, it)

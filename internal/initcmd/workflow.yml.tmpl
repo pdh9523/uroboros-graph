@@ -42,4 +42,6 @@ jobs:
       tool-ref: [[ .ToolRef ]]
       nodes: ${{ github.event.inputs.nodes || github.event.client_payload.nodes || '[[ .DefaultNodes ]]' }}
       model: ${{ vars.UROBOROS_MODEL }}
+      # 새로 결정할 것이 생기면 현황 이슈에 멘션할 사용자명(쉼표로 구분). 비우면 멘션 없이 코멘트만 달린다.
+      deciders: ${{ vars.UROBOROS_DECIDERS }}
     secrets: inherit
