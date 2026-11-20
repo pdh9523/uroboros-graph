@@ -274,3 +274,26 @@ func TestPendingChecksRevokeStaleGatePassed(t *testing.T) {
 		t.Errorf("대기 중에는 낡은 통과 표시를 회수하되 다른 판정은 하지 않는다: removed=%v labeled=%v", g.dev.removed[7], g.dev.labeled[7])
 	}
 }
+
+// 필수 검사를 쓰지 않는 저장소를 위한 명시적 선택: 확인하지 않는다(프로젝트 검사와 AI 리뷰는 그대로).
+func TestSkipRequiredChecksDoesNotAskGitHub(t *testing.T) {
+	g := newGateEnv(t, vetTest, nil)
+	g.node.Cfg.SkipRequiredChecks = true
+	g.dev.requiredErr = errors.New("권한 없음") // 확인했다면 오류가 났을 것이다
+	g.dev.required = []github.CheckRun{{Name: "lint", Bucket: "fail"}}
+	if _, err := g.run(); err != nil {
+		t.Fatalf("확인하지 않으므로 오류도 실패도 없어야 함: %v", err)
+	}
+	if *g.reviewed != 1 || len(g.dev.ready) != 1 || len(g.exec.Calls) != 2 {
+		t.Errorf("프로젝트 검사와 AI 리뷰는 그대로: reviewed=%d ready=%v exec=%v", *g.reviewed, g.dev.ready, g.exec.Lines())
+	}
+	if cmt := g.dev.prCmt[7][len(g.dev.prCmt[7])-1]; strings.Contains(cmt, "필수 상태 검사 통과") {
+		t.Errorf("확인하지 않았는데 통과로 적으면 안 됨: %s", cmt)
+	}
+	// 기본값(확인함)에서는 같은 조건이 오류다.
+	g2 := newGateEnv(t, vetTest, nil)
+	g2.dev.requiredErr = errors.New("권한 없음")
+	if _, err := g2.run(); err == nil {
+		t.Error("기본은 확인하고, 읽지 못하면 오류")
+	}
+}

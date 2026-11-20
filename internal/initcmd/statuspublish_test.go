@@ -77,3 +77,28 @@ func TestStatusStepRunsAndKeepsSummaryClean(t *testing.T) {
 		t.Errorf("갱신 결과는 로그에 보여야 함: %q", out)
 	}
 }
+
+func TestRequiredChecksSwitchIsWiredFromVariableToDevNode(t *testing.T) {
+	_, caller := render(t, Params{DevRepo: "o/dev"})
+	if got := caller.Jobs["cycle"].With["required-checks"]; got != "${{ vars.UROBOROS_REQUIRED_CHECKS || 'on' }}" {
+		t.Errorf("기본은 on, 저장소 변수로 끌 수 있어야 함: %q", got)
+	}
+	_, w := loadCycle(t)
+	in := w.On.Call.Inputs["required-checks"]
+	if in.Type != "string" || in.Default != "on" {
+		t.Errorf("입력: %+v", in)
+	}
+	if w.Jobs["cycle"].Env["REQUIRED_CHECKS"] != "${{ inputs.required-checks }}" {
+		t.Errorf("환경: %v", w.Jobs["cycle"].Env)
+	}
+	steps := w.Jobs["cycle"].Steps
+	dev := steps[indexOf(steps, "dev")].Run
+	if !strings.Contains(dev, `-required-checks "$REQUIRED_CHECKS"`) {
+		t.Errorf("dev 노드에만 전달: %s", dev)
+	}
+	for _, n := range []string{"upstream", "spec-drive", "verify", "audit"} {
+		if strings.Contains(steps[indexOf(steps, n)].Run, "required-checks") {
+			t.Errorf("%s 는 이 옵션을 받지 않는다", n)
+		}
+	}
+}

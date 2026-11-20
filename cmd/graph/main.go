@@ -382,12 +382,16 @@ func runDev(ctx context.Context, args []string) error {
 	var pluginDirs, tools multi
 	fs.Var(&pluginDirs, "plugin-dir", "세션에 로드할 플러그인 경로(반복 가능)")
 	fs.Var(&tools, "allow-tool", "구현 세션 허용 도구(반복 가능, 주면 기본값(Go)을 대체한다. 예: 'Bash(npm test:*)')")
+	requiredChecks := fs.String("required-checks", "on", "GitHub 필수 상태 검사 확인: on(기본, 읽지 못하면 게이트를 열지 않고 오류) | off(확인하지 않는다. 필수 검사를 쓰지 않는 저장소용)")
 	checksPath := fs.String("checks-config", "", "AI 리뷰 전에 코드가 직접 실행할 검사 설정(기본: <spec-root>/verify.json 의 checks, 파일이 없으면 검사 없음)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *devRoot == "" {
 		return errors.New("-dev-root 가 필요하다")
+	}
+	if *requiredChecks != "on" && *requiredChecks != "off" {
+		return fmt.Errorf("-required-checks 는 on 또는 off 여야 한다: %q", *requiredChecks)
 	}
 	absSpec, err := filepath.Abs(*specRoot)
 	if err != nil {
@@ -428,7 +432,7 @@ func runDev(ctx context.Context, args []string) error {
 		Cfg: dev.Config{
 			SpecRoot: absSpec, SpecRepo: *specRepo, Base: *base, MaxConcurrent: *maxConc, MaxTurns: *maxTurns,
 			ReviewMaxTurns: *reviewTurns, SessionTimeout: *timeout, Model: *model, PluginDirs: pluginDirs, AllowedTools: tools,
-			Checks: checks,
+			Checks: checks, SkipRequiredChecks: *requiredChecks == "off",
 		},
 		Spec:  specHub,
 		Dev:   devHub,

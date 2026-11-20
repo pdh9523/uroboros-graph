@@ -310,7 +310,12 @@ func (c *Client) RequiredChecks(ctx context.Context, number int) ([]CheckRun, er
 		if strings.Contains(res.Stderr, "no required checks") || strings.Contains(res.Stdout, "no required checks") {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("필수 상태 검사를 읽지 못했다(종료 코드 %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr+res.Stdout))
+		msg := strings.TrimSpace(res.Stderr + res.Stdout)
+		if strings.Contains(msg, "Resource not accessible") {
+			// 실제 실행에서 관찰: 세분화 토큰(fine-grained PAT)에 검사 읽기 권한이 없으면 GraphQL 이 거부한다.
+			return nil, fmt.Errorf("토큰에 PR 검사를 읽을 권한이 없다(저장소 권한 Checks: Read, Commit statuses: Read 가 필요하다). 필수 상태 검사를 쓰지 않는 저장소는 dev 노드를 -required-checks off 로 실행한다: %s", msg)
+		}
+		return nil, fmt.Errorf("필수 상태 검사를 읽지 못했다(종료 코드 %d): %s", res.ExitCode, msg)
 	}
 	var raw []struct {
 		Name   string `json:"name"`

@@ -68,6 +68,9 @@ type Config struct {
 	PluginDirs   []string
 	// Checks는 AI 리뷰 전에 코드가 PR 커밋에서 직접 실행하는 검사다(verify.json 의 checks). 비면 이 게이트는 건너뛴다.
 	Checks []Check
+	// SkipRequiredChecks 가 true 이면 GitHub 필수 상태 검사를 확인하지 않는다. 필수 검사를 쓰지 않는 저장소에서,
+	// 토큰에 검사 읽기 권한을 주지 않고 쓸 때를 위한 **명시적** 선택이다(기본은 확인한다. 읽지 못하면 게이트를 열지 않고 오류).
+	SkipRequiredChecks bool
 }
 
 // DefaultImplementTools는 Go 프로젝트 구현 세션의 기본 허용 도구다. 외부 접근·삭제·push는 포함하지 않는다.
@@ -635,6 +638,9 @@ func (n *Node) deterministicGate(ctx context.Context, dir string, pr github.PR) 
 		g.checksRan = true
 		g.checksPassed = PassedNames(results)
 		g.failed = append(g.failed, FailedFindings(results)...)
+	}
+	if n.Cfg.SkipRequiredChecks {
+		return g, nil
 	}
 	runs, err := n.Dev.RequiredChecks(ctx, pr.Number)
 	if err != nil {

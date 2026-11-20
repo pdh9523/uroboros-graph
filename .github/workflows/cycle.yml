@@ -33,6 +33,10 @@ on:
         description: "AI 세션 모델(비우면 기본값)"
         type: string
         default: ""
+      required-checks:
+        description: "dev 노드가 GitHub 필수 상태 검사를 확인할지(on|off). 필수 검사를 쓰지 않고 토큰에 검사 읽기 권한(Checks·Commit statuses: Read)을 주지 않았다면 off"
+        type: string
+        default: "on"
       deciders:
         description: "새로 결정할 것이 생겼을 때 멘션할 GitHub 사용자명(쉼표로 구분, 비우면 멘션 없이 코멘트만)"
         type: string
@@ -56,6 +60,7 @@ jobs:
       MODEL: ${{ inputs.model }}
       NODES: ${{ inputs.nodes }}
       DECIDERS: ${{ inputs.deciders }}
+      REQUIRED_CHECKS: ${{ inputs.required-checks }}
     steps:
       # claude 인증은 구독 토큰(`claude setup-token`) 또는 API 키 중 하나면 된다. 값이 있는 것 하나만 내보낸다.
       # 둘 다 비워 둔 채 환경에 넣으면 CLI가 빈 값을 인증으로 오인할 수 있고, 둘 다 있으면 의도치 않은 API 과금이 날 수 있다.
@@ -146,7 +151,7 @@ jobs:
           set -o pipefail
           echo "### dev" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          ./graph run dev -spec-root spec -dev-root dev -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" -model "$MODEL" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          ./graph run dev -spec-root spec -dev-root dev -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" -required-checks "$REQUIRED_CHECKS" -model "$MODEL" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           rc=${PIPESTATUS[0]}
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
