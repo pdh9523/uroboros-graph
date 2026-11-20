@@ -28,6 +28,13 @@ type fakeDevHub struct {
 	labeled   map[int][]string
 	removed   map[int][]string
 	ready     []int
+
+	required    []github.CheckRun // PR의 필수 상태 검사(없으면 필수 검사 없음)
+	requiredErr error
+}
+
+func (h *fakeDevHub) RequiredChecks(context.Context, int) ([]github.CheckRun, error) {
+	return h.required, h.requiredErr
 }
 
 type createdIssue struct {

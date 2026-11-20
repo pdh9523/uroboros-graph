@@ -382,6 +382,7 @@ func runDev(ctx context.Context, args []string) error {
 	var pluginDirs, tools multi
 	fs.Var(&pluginDirs, "plugin-dir", "세션에 로드할 플러그인 경로(반복 가능)")
 	fs.Var(&tools, "allow-tool", "구현 세션 허용 도구(반복 가능, 주면 기본값(Go)을 대체한다. 예: 'Bash(npm test:*)')")
+	checksPath := fs.String("checks-config", "", "AI 리뷰 전에 코드가 직접 실행할 검사 설정(기본: <spec-root>/verify.json 의 checks, 파일이 없으면 검사 없음)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -395,6 +396,13 @@ func runDev(ctx context.Context, args []string) error {
 	absDev, err := filepath.Abs(*devRoot)
 	if err != nil {
 		return err
+	}
+	if *checksPath == "" {
+		*checksPath = filepath.Join(absSpec, "verify.json")
+	}
+	checks, err := dev.LoadChecks(*checksPath)
+	if err != nil {
+		return fmt.Errorf("검사 설정: %w", err)
 	}
 	r := execx.OS{}
 	if *specRepo == "" {
@@ -420,15 +428,25 @@ func runDev(ctx context.Context, args []string) error {
 		Cfg: dev.Config{
 			SpecRoot: absSpec, SpecRepo: *specRepo, Base: *base, MaxConcurrent: *maxConc, MaxTurns: *maxTurns,
 			ReviewMaxTurns: *reviewTurns, SessionTimeout: *timeout, Model: *model, PluginDirs: pluginDirs, AllowedTools: tools,
+			Checks: checks,
 		},
 		Spec:  specHub,
 		Dev:   devHub,
 		AI:    &ai.Runner{R: r},
 		WS:    &gitws.Worktrees{R: r, Repo: absDev, Base: *base},
 		Draft: &ai.DraftSyncer{R: r, PRs: devHub},
+		Exec:  r,
 	}
 
-	fmt.Printf("dev 시작: 스펙 %s · 개발 %s\n", *specRepo, *devRepo)
+	fmt.Printf("dev 시작: 스펙 %s · 개발 %s", *specRepo, *devRepo)
+	if len(checks) > 0 {
+		names := make([]string, len(checks))
+		for i, c := range checks {
+			names[i] = c.Name
+		}
+		fmt.Printf(" · 결정론적 검사: %s", strings.Join(names, ", "))
+	}
+	fmt.Println()
 	rep, err := node.Run(ctx)
 	for _, a := range rep.Actions {
 		fmt.Println(" •", a)

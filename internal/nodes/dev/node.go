@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/pdh9523/uroboros-graph/internal/ai"
 	"github.com/pdh9523/uroboros-graph/internal/core"
+	"github.com/pdh9523/uroboros-graph/internal/execx"
 	"github.com/pdh9523/uroboros-graph/internal/github"
 	"github.com/pdh9523/uroboros-graph/internal/nodes/specdrive"
 )
@@ -39,6 +41,8 @@ type DevHub interface {
 	AddPRLabel(ctx context.Context, number int, label string) error
 	RemovePRLabel(ctx context.Context, number int, label string) error
 	EnsureLabel(ctx context.Context, name, description string) error
+	// RequiredChecks는 PR의 필수 상태 검사(브랜치 보호가 요구하는 것)다. 없으면 빈 목록.
+	RequiredChecks(ctx context.Context, number int) ([]github.CheckRun, error)
 }
 
 type Config struct {
@@ -62,6 +66,8 @@ type Config struct {
 	AllowedTools []string
 	Model        string
 	PluginDirs   []string
+	// Checks는 AI 리뷰 전에 코드가 PR 커밋에서 직접 실행하는 검사다(verify.json 의 checks). 비면 이 게이트는 건너뛴다.
+	Checks []Check
 }
 
 // DefaultImplementTools는 Go 프로젝트 구현 세션의 기본 허용 도구다. 외부 접근·삭제·push는 포함하지 않는다.
@@ -109,6 +115,10 @@ type Node struct {
 	AI    specdrive.Sessions
 	WS    specdrive.Workspaces // 개발 저장소의 워크트리
 	Draft specdrive.Syncer     // 개발 저장소의 draft PR 동기화
+	// Exec는 검사를 실행한다(nil 이면 Cfg.Checks 가 있어도 실행하지 않는다 — 설정 오류이므로 Run 이 오류로 알린다).
+	Exec execx.Runner
+	// Environ은 검사에 넘길 환경이다(비밀로 보이는 변수는 지운다). nil 이면 os.Environ.
+	Environ func() []string
 }
 
 type Report = specdrive.Report
@@ -437,7 +447,7 @@ func (n *Node) handlePR(ctx context.Context, cat *core.Catalog, tickets []github
 		return n.work(ctx, dir, pr.Number, req, ticket, hash, WithTicketContext(ReworkPrompt(req, ticket, qas, last.Blockers(), true), tk), rep)
 	case !reviewed || last.SHA != pr.SHA:
 		add(rep, "%s: PR #%d 리뷰", id, pr.Number)
-		return n.review(ctx, dir, pr, req, ticket, qas)
+		return n.review(ctx, dir, pr, req, ticket, qas, rep)
 	case len(last.Blockers()) > 0:
 		add(rep, "%s: PR #%d 차단 지적 %d건 재작업", id, pr.Number, len(last.Blockers()))
 		return n.work(ctx, dir, pr.Number, req, ticket, hash, WithTicketContext(ReworkPrompt(req, ticket, qas, last.Blockers(), false), tk), rep)
@@ -491,7 +501,30 @@ func (n *Node) work(ctx context.Context, dir string, prNum int, r core.Requireme
 }
 
 // review는 구현자와 분리된 읽기 전용 세션으로 변경을 스펙과 대조한다.
-func (n *Node) review(ctx context.Context, dir string, pr github.PR, r core.Requirement, ticket int, qas []specdrive.QA) error {
+func (n *Node) review(ctx context.Context, dir string, pr github.PR, r core.Requirement, ticket int, qas []specdrive.QA, rep *Report) error {
+	// 결정론적 게이트가 먼저다: 프로젝트 검사와 GitHub 필수 상태 검사. 실패하면 AI 리뷰 없이 재작업으로 넘긴다.
+	gate, err := n.deterministicGate(ctx, dir, pr)
+	if err != nil {
+		return err
+	}
+	if len(gate.failed) > 0 {
+		add(rep, "%s: PR #%d 결정론적 검사 실패 %d건 — AI 리뷰 없이 재작업", r.ID, pr.Number, len(gate.failed))
+		if err := n.Dev.CommentPR(ctx, pr.Number, FormatGateFailure(pr.SHA, gate.failed)); err != nil {
+			return err
+		}
+		_ = n.Dev.RemovePRLabel(ctx, pr.Number, LabelGatePassed)
+		return n.Dev.AddPRLabel(ctx, pr.Number, LabelNeedsRework)
+	}
+	if len(gate.pending) > 0 {
+		// 필수 상태 검사가 아직 끝나지 않았다. 리뷰도 통과도 선언하지 않고 다음 사이클에 다시 본다.
+		add(rep, "%s: PR #%d 필수 상태 검사 대기(%s) — 리뷰하지 않음", r.ID, pr.Number, strings.Join(gate.pending, ", "))
+		if hasLabel(pr.Labels, LabelGatePassed) {
+			// 이전 커밋의 통과 표시가 남아 있으면 사람이 낡은 표시를 보고 병합할 수 있다. 현재 커밋은 아직 통과하지 않았다.
+			_ = n.Dev.RemovePRLabel(ctx, pr.Number, LabelGatePassed)
+		}
+		return nil
+	}
+
 	res, err := n.AI.Run(ctx, ai.Session{
 		Dir: dir, Prompt: ReviewPrompt(r, ticket, qas, n.Cfg.Base), MaxTurns: n.Cfg.ReviewMaxTurns, Timeout: n.Cfg.SessionTimeout,
 		Model: n.Cfg.Model, PluginDirs: n.Cfg.PluginDirs, AllowedTools: reviewTools,
@@ -506,7 +539,7 @@ func (n *Node) review(ctx context.Context, dir string, pr github.PR, r core.Requ
 	if err != nil {
 		return err
 	}
-	if err := n.Dev.CommentPR(ctx, pr.Number, specdrive.FormatReview(pr.SHA, findings, res.CostUSD)); err != nil {
+	if err := n.Dev.CommentPR(ctx, pr.Number, gate.summary()+specdrive.FormatReview(pr.SHA, findings, res.CostUSD)); err != nil {
 		return err
 	}
 	if len(specdrive.Blockers(findings)) > 0 {
@@ -557,4 +590,60 @@ func hasLabel(labels []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// gateOutcome은 결정론적 게이트의 결과다.
+type gateOutcome struct {
+	failed        []specdrive.Finding // 하나라도 있으면 실패(차단)
+	pending       []string            // 아직 끝나지 않은 필수 상태 검사
+	checksPassed  []string
+	statusPassed  []string
+	checksRan     bool
+	statusChecked bool
+}
+
+// summary는 통과한 결정론적 검사를 리뷰 코멘트 앞에 붙일 한 줄이다. 실행한 것이 없으면 빈 문자열.
+func (g gateOutcome) summary() string {
+	var parts []string
+	if g.checksRan {
+		parts = append(parts, "프로젝트 검사 통과: "+strings.Join(g.checksPassed, ", "))
+	}
+	if len(g.statusPassed) > 0 {
+		parts = append(parts, "필수 상태 검사 통과: "+strings.Join(g.statusPassed, ", "))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "결정론적 게이트: " + strings.Join(parts, " · ") + "\n\n"
+}
+
+// deterministicGate는 PR 커밋에서 프로젝트 검사를 직접 실행하고 GitHub 필수 상태 검사를 확인한다.
+func (n *Node) deterministicGate(ctx context.Context, dir string, pr github.PR) (gateOutcome, error) {
+	var g gateOutcome
+	if len(n.Cfg.Checks) > 0 {
+		if n.Exec == nil {
+			return g, errors.New("검사가 설정돼 있는데 실행기(Exec)가 없다")
+		}
+		environ := os.Environ
+		if n.Environ != nil {
+			environ = n.Environ
+		}
+		results, err := RunChecks(ctx, n.Exec, environ(), dir, n.Cfg.Checks)
+		if err != nil {
+			return g, err
+		}
+		g.checksRan = true
+		g.checksPassed = PassedNames(results)
+		g.failed = append(g.failed, FailedFindings(results)...)
+	}
+	runs, err := n.Dev.RequiredChecks(ctx, pr.Number)
+	if err != nil {
+		// 읽지 못한 것을 '필수 검사 없음'으로 취급하면 게이트가 조용히 열린다. 오류로 알리고 다음 사이클에 다시 본다.
+		return g, fmt.Errorf("필수 상태 검사 조회: %w", err)
+	}
+	statusFailed, pending, passed := StatusCheckVerdict(runs)
+	g.failed = append(g.failed, statusFailed...)
+	g.pending, g.statusPassed = pending, passed
+	g.statusChecked = len(runs) > 0
+	return g, nil
 }

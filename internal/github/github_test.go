@@ -166,3 +166,53 @@ func TestEditIssueBody(t *testing.T) {
 		t.Errorf("호출: %s", got)
 	}
 }
+
+func ghResult(stdout, stderr string, exit int) *execx.Fake {
+	return &execx.Fake{Handler: func(execx.Cmd) (execx.Result, error) {
+		return execx.Result{Stdout: stdout, Stderr: stderr, ExitCode: exit}, nil
+	}}
+}
+
+func TestRequiredChecksParsesAndAsksOnlyForRequired(t *testing.T) {
+	f := ghResult(`[{"name":"unit","bucket":"pass","link":"https://ci/1"},{"name":"lint","bucket":"fail","link":"https://ci/2"},{"name":"e2e","bucket":"pending","link":""}]`, "", 0)
+	got, err := (&Client{R: f, Repo: "o/dev"}).RequiredChecks(context.Background(), 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []CheckRun{{"unit", "pass", "https://ci/1"}, {"lint", "fail", "https://ci/2"}, {"e2e", "pending", ""}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v", got)
+	}
+	line := f.Lines()[0]
+	for _, frag := range []string{"pr checks 12", "--required", "--json name,bucket,link", "-R o/dev"} {
+		if !strings.Contains(line, frag) {
+			t.Errorf("호출에 %q 없음: %s", frag, line)
+		}
+	}
+}
+
+// gh 는 검사가 실패·대기 중이면 종료 코드가 0이 아닐 수 있다. 출력이 있으면 종료 코드와 무관하게 읽어야 한다(실패를 놓치면 안 된다).
+func TestRequiredChecksReadsOutputEvenWhenExitCodeIsNonZero(t *testing.T) {
+	for _, exit := range []int{1, 8} {
+		got, err := (&Client{R: ghResult(`[{"name":"unit","bucket":"fail","link":"u"}]`, "", exit), Repo: "o/dev"}).RequiredChecks(context.Background(), 1)
+		if err != nil || len(got) != 1 || got[0].Bucket != "fail" {
+			t.Errorf("exit %d: %+v %v", exit, got, err)
+		}
+	}
+}
+
+func TestRequiredChecksNoneRequiredIsEmptyNotError(t *testing.T) {
+	got, err := (&Client{R: ghResult("", "no required checks reported on the 'dev/A' branch\n", 1), Repo: "o/dev"}).RequiredChecks(context.Background(), 1)
+	if err != nil || len(got) != 0 {
+		t.Errorf("필수 검사가 없는 저장소는 통과 조건이 없을 뿐이다: %+v %v", got, err)
+	}
+	// 다른 실패(권한, 네트워크)는 '필수 검사 없음'으로 오인하면 안 된다 — 게이트를 조용히 건너뛰게 된다.
+	for _, stderr := range []string{"HTTP 401: Bad credentials", "could not resolve host", ""} {
+		if _, err := (&Client{R: ghResult("", stderr, 1), Repo: "o/dev"}).RequiredChecks(context.Background(), 1); err == nil {
+			t.Errorf("stderr %q: 오류여야 함", stderr)
+		}
+	}
+	if _, err := (&Client{R: ghResult("[깨짐", "", 0), Repo: "o/dev"}).RequiredChecks(context.Background(), 1); err == nil {
+		t.Error("깨진 JSON")
+	}
+}

@@ -48,6 +48,14 @@ func parseTime(s string) time.Time {
 	return t
 }
 
+// CheckRun은 PR의 필수 상태 검사 하나다.
+type CheckRun struct {
+	Name string
+	// Bucket은 gh 가 정규화한 결과다: pass | fail | pending | skipping | cancel.
+	Bucket string
+	URL    string
+}
+
 // Client는 한 저장소("owner/name")에 대한 gh 호출을 담당한다.
 type Client struct {
 	R    execx.Runner
@@ -285,4 +293,36 @@ func (c *Client) FindOpenPR(ctx context.Context, head string) (*PR, error) {
 func (c *Client) CreateDraftPR(ctx context.Context, head, base, title, body string) (string, error) {
 	out, err := c.gh(ctx, "pr", "create", "--draft", "--head", head, "--base", base, "--title", title, "--body", body)
 	return strings.TrimSpace(out), err
+}
+
+// RequiredChecks는 PR의 **필수** 상태 검사(브랜치 보호가 요구하는 것)를 돌려준다. 필수 검사가 없으면 빈 목록이다.
+//
+// 필수가 아닌 검사(서드파티 리뷰어 등)는 일부러 제외한다: 저장소가 병합 조건으로 정한 것만 게이트의 근거가 된다.
+// gh 는 필수 검사가 없으면 "no required checks reported" 를 stderr 로 내고 종료 코드 1을 돌려주고, 검사가 대기·실패 중이면
+// 종료 코드가 0이 아닐 수 있으므로 종료 코드가 아니라 출력으로 판단한다.
+func (c *Client) RequiredChecks(ctx context.Context, number int) ([]CheckRun, error) {
+	res, err := c.R.Run(ctx, execx.Cmd{Name: "gh", Args: []string{"pr", "checks", strconv.Itoa(number), "--required", "--json", "name,bucket,link", "-R", c.Repo}})
+	if err != nil {
+		return nil, err
+	}
+	out := strings.TrimSpace(res.Stdout)
+	if !strings.HasPrefix(out, "[") {
+		if strings.Contains(res.Stderr, "no required checks") || strings.Contains(res.Stdout, "no required checks") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("필수 상태 검사를 읽지 못했다(종료 코드 %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr+res.Stdout))
+	}
+	var raw []struct {
+		Name   string `json:"name"`
+		Bucket string `json:"bucket"`
+		Link   string `json:"link"`
+	}
+	if err := json.Unmarshal([]byte(out), &raw); err != nil {
+		return nil, fmt.Errorf("필수 상태 검사 파싱: %w", err)
+	}
+	cs := make([]CheckRun, len(raw))
+	for i, r := range raw {
+		cs[i] = CheckRun{Name: r.Name, Bucket: r.Bucket, URL: r.Link}
+	}
+	return cs, nil
 }
