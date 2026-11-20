@@ -468,6 +468,7 @@ func runVerify(ctx context.Context, args []string) error {
 	specBase := fs.String("spec-base", "main", "스펙 저장소 병합 대상 브랜치")
 	base := fs.String("base", "main", "개발 저장소 병합 대상 브랜치(= 배포 브랜치)")
 	analysisTurns := fs.Int("analysis-max-turns", 30, "실패 분석 세션 턴 한도")
+	retries := fs.Int("e2e-retries", 1, "E2E가 실패했을 때 같은 리비전을 새 배포 환경에서 다시 돌리는 최대 횟수(0이면 재시도하지 않는다). 재시도에서 통과하면 간헐 실패로 기록하고 통과로 본다")
 	timeout := fs.Duration("session-timeout", 20*time.Minute, "분석 세션 최대 실행 시간")
 	model := fs.String("model", "", "분석 세션 모델(비우면 기본값)")
 	var pluginDirs multi
@@ -515,7 +516,7 @@ func runVerify(ctx context.Context, args []string) error {
 	devHub := &github.Client{R: r, Repo: *devRepo}
 	node := &verify.Node{
 		Cfg: verify.Config{SpecRoot: absSpec, SpecRepo: *specRepo, Base: *specBase, AnalysisMaxTurns: *analysisTurns,
-			SessionTimeout: *timeout, Model: *model, PluginDirs: pluginDirs},
+			SessionTimeout: *timeout, Model: *model, PluginDirs: pluginDirs, E2ERetries: *retries},
 		Dev:       devHub,
 		Spec:      specHub,
 		Deploy:    &localgo.Deployer{R: r, DevRoot: absDev, Base: *base, Cfg: cfg},
@@ -551,6 +552,7 @@ func runAudit(ctx context.Context, args []string) error {
 	specBase := fs.String("spec-base", "main", "스펙 저장소 병합 대상 브랜치")
 	base := fs.String("base", "main", "개발 저장소 병합 대상 브랜치(= 배포 브랜치)")
 	noLogic := fs.Bool("no-logic", false, "AI 논리 감사를 하지 않고 회귀 검사(E2E 재실행)만 한다")
+	retries := fs.Int("e2e-retries", 1, "회귀 검사 E2E가 실패했을 때 같은 리비전을 새 배포 환경에서 다시 돌리는 최대 횟수(0이면 재시도하지 않는다). 재시도에서 통과하면 간헐 실패로 기록하고 통과로 본다")
 	maxLogic := fs.Int("max-logic", 3, "한 사이클에서 논리 감사 세션을 돌리는 요구사항 수(비용 상한)")
 	maxDefects := fs.Int("max-defects", 3, "한 사이클에서 결함으로 조치(티켓+강등)하는 요구사항 수")
 	minInterval := fs.Duration("min-logic-interval", 20*time.Hour, "같은 요구사항을 논리 감사하는 최소 간격")
@@ -603,7 +605,7 @@ func runAudit(ctx context.Context, args []string) error {
 	devHub := &github.Client{R: r, Repo: *devRepo}
 	node := &audit.Node{
 		Cfg: audit.Config{SpecRoot: absSpec, SpecRepo: *specRepo, Base: *specBase, NoLogic: *noLogic, MaxLogic: *maxLogic,
-			MaxDefects: *maxDefects, MinLogicInterval: *minInterval, MaxAuditBugs: *maxAuditBugs, MaxTurns: *maxTurns,
+			MaxDefects: *maxDefects, MinLogicInterval: *minInterval, MaxAuditBugs: *maxAuditBugs, MaxTurns: *maxTurns, E2ERetries: *retries,
 			SessionTimeout: *timeout, Model: *model, PluginDirs: pluginDirs},
 		Dev:       devHub,
 		Spec:      specHub,

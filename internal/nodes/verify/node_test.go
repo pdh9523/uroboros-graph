@@ -92,11 +92,17 @@ type fakeDeployer struct {
 	env       map[string]string
 	deploys   []string
 	stopped   int
+	// failFrom 이 0보다 크면 failFrom 번째 이후의 배포가 failErr 로 실패한다(재시도 배포 실패 시험용).
+	failFrom int
+	failErr  error
 }
 
 func (f *fakeDeployer) Deployed(context.Context) (string, error) { return f.deployed, nil }
 func (f *fakeDeployer) Deploy(_ context.Context, rev string) (Deployment, error) {
 	f.deploys = append(f.deploys, rev)
+	if f.failFrom > 0 && len(f.deploys) >= f.failFrom {
+		return Deployment{}, f.failErr
+	}
 	if f.deployErr != nil {
 		return Deployment{}, f.deployErr
 	}
@@ -108,6 +114,8 @@ type fakeE2E struct {
 	err   map[string]error
 	calls []string
 	envs  []map[string]string
+	// seq 는 요구사항별로 호출 순서대로 돌려줄 결과다(다 쓰면 byReq).
+	seq map[string][]E2EResult
 }
 
 func (f *fakeE2E) Run(_ context.Context, dir string, env map[string]string) (E2EResult, error) {
@@ -116,6 +124,10 @@ func (f *fakeE2E) Run(_ context.Context, dir string, env map[string]string) (E2E
 	f.envs = append(f.envs, env)
 	if e := f.err[id]; e != nil {
 		return E2EResult{}, e
+	}
+	if q := f.seq[id]; len(q) > 0 {
+		f.seq[id] = q[1:]
+		return q[0], nil
 	}
 	return f.byReq[id], nil
 }

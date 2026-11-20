@@ -88,11 +88,16 @@ type fakeDeployer struct {
 	deployErr error
 	deploys   []string
 	stopped   int
+	// failFrom 이 0보다 크면 failFrom 번째 이후의 배포가 실패한다(재시도 배포 실패 시험용).
+	failFrom int
 }
 
 func (f *fakeDeployer) Deployed(context.Context) (string, error) { return f.deployed, nil }
 func (f *fakeDeployer) Deploy(_ context.Context, rev string) (verify.Deployment, error) {
 	f.deploys = append(f.deploys, rev)
+	if f.failFrom > 0 && len(f.deploys) >= f.failFrom {
+		return verify.Deployment{}, errors.New("재시도 배포 실패")
+	}
 	if f.deployErr != nil {
 		return verify.Deployment{}, f.deployErr
 	}
@@ -102,11 +107,16 @@ func (f *fakeDeployer) Deploy(_ context.Context, rev string) (verify.Deployment,
 type fakeE2E struct {
 	byReq map[string]verify.E2EResult
 	calls []string
+	seq   map[string][]verify.E2EResult // 요구사항별 호출 순서대로의 결과(다 쓰면 byReq)
 }
 
 func (f *fakeE2E) Run(_ context.Context, dir string, _ map[string]string) (verify.E2EResult, error) {
 	id := filepath.Base(filepath.Dir(dir))
 	f.calls = append(f.calls, id)
+	if q := f.seq[id]; len(q) > 0 {
+		f.seq[id] = q[1:]
+		return q[0], nil
+	}
 	return f.byReq[id], nil
 }
 

@@ -49,6 +49,8 @@ type Evidence struct {
 	ContractHash string `json:"contractHash"` // 검증 시점의 계약·인수 조건 해시
 	E2EHash      string `json:"e2eHash"`      // 검증 시점의 E2E 해시
 	At           string `json:"at"`           // 검증 시각(RFC 3339 UTC)
+	// Flaky는 검증 중 먼저 실패했다가 같은 리비전의 재시도에서 통과한 E2E 테스트 이름(쉼표로 구분)이다. 간헐 실패의 기록이다.
+	Flaky string `json:"flaky,omitempty"`
 }
 
 type Requirement struct {

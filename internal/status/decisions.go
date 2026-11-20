@@ -160,7 +160,11 @@ func evidenceText(q core.Requirement) string {
 	if t, err := time.Parse(time.RFC3339, q.Evidence.At); err == nil {
 		day = t.UTC().Format("2006-01-02")
 	}
-	return fmt.Sprintf("`%s` · %s", rev, day)
+	text := fmt.Sprintf("`%s` · %s", rev, day)
+	if q.Evidence.Flaky != "" {
+		text += " ⚠ 간헐: " + safe(q.Evidence.Flaky) // 재시도에서 통과한 테스트(시간·경합에 기대는지 확인)
+	}
+	return text
 }
 
 // 현황 이슈 본문. 같은 입력이면 항상 같은 본문이다(시각을 넣지 않아 바뀐 것이 없으면 이슈를 수정하지 않는다).

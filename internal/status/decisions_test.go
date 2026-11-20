@@ -157,3 +157,15 @@ func TestBuildFillsDecisionFieldsFromSources(t *testing.T) {
 		t.Errorf("Item 필드: %+v", it)
 	}
 }
+
+func TestEvidenceColumnFlagsFlakyTests(t *testing.T) {
+	q := core.Requirement{ID: "A", Status: core.Verified, Evidence: &core.Evidence{Rev: "abcdef123456", ContractHash: "c", E2EHash: "e", At: "2026-11-18T03:04:05Z", Flaky: "TestRace, Test|Pipe @x"}}
+	got := evidenceText(q)
+	if !strings.Contains(got, "`abcdef1` · 2026-11-18") || !strings.Contains(got, "⚠ 간헐: TestRace, Test\\|Pipe") || strings.Contains(got, "@x") {
+		t.Errorf("간헐 표시(표를 깨거나 멘션을 만들면 안 됨): %q", got)
+	}
+	q.Evidence.Flaky = ""
+	if strings.Contains(evidenceText(q), "간헐") {
+		t.Error("간헐이 없으면 표시하지 않음")
+	}
+}

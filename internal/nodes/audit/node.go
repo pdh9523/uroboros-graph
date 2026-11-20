@@ -69,6 +69,8 @@ type Config struct {
 	// MinLogicInterval은 같은 요구사항을 논리 감사하는 최소 간격이다(리비전이 바뀌어도 이 간격 안에는 다시 하지 않는다).
 	MinLogicInterval time.Duration
 	// MaxAuditBugs는 한 요구사항에 감사가 발행할 수 있는 버그 티켓 수다. 넘으면 자동 조치를 멈추고 사람에게 묻는다.
+	// E2ERetries는 회귀 검사 E2E가 실패했을 때 같은 리비전을 새 배포 환경에서 다시 돌리는 최대 횟수다(0이면 재시도하지 않는다).
+	E2ERetries     int
 	MaxAuditBugs   int
 	MaxTurns       int
 	SessionTimeout time.Duration
@@ -294,35 +296,61 @@ func (r *run) deployment(ctx context.Context) (*verify.Deployment, error) {
 }
 
 // regress는 verified 요구사항의 E2E를 현재 리비전에서 다시 돌린다. 결함이면 조치하고 failed=true를 돌려준다.
+// 실패하면 같은 리비전을 **새 배포 환경**에서 Config.E2ERetries 번까지 다시 돌려 간헐 실패를 걸러 낸다. 재시도에서 통과하면
+// 통과로 보고 기록만 남긴다(버그 티켓·강등 없음). 첫 시도는 사이클이 공유하는 배포를 쓰고 재시도는 새 배포를 쓴다.
 func (r *run) regress(ctx context.Context, req core.Requirement, latest *github.Issue, key string) (failed bool, err error) {
 	n := r.n
 	d, err := r.deployment(ctx)
 	if err != nil {
 		return false, err
 	}
-	var res verify.E2EResult
+	e2eDir := filepath.Join(n.Cfg.SpecRoot, "specs", req.ID, "e2e")
+	var out verify.Outcome
 	if r.rerr != nil {
-		res = verify.E2EResult{Failed: []string{"리비전 " + r.rerr.Phase}, Output: r.rerr.Output}
+		// 리비전이 빌드·기동되지 않는다: 결정적인 결함이므로 재시도하지 않는다.
+		out = verify.Outcome{Attempts: 1, Result: verify.E2EResult{Failed: []string{"리비전 " + r.rerr.Phase}, Output: r.rerr.Output}}
 	} else {
-		e2eDir := filepath.Join(n.Cfg.SpecRoot, "specs", req.ID, "e2e")
-		res, err = n.E2E.Run(ctx, e2eDir, d.Env)
+		out, err = verify.RetryFlaky(ctx, n.Cfg.E2ERetries, func(ctx context.Context, i int) (verify.E2EResult, error) {
+			if i == 0 {
+				return n.E2E.Run(ctx, e2eDir, d.Env)
+			}
+			dep, err := n.Deploy.Deploy(ctx, r.head) // 재시도는 새 환경에서(앞 시도가 남긴 상태가 결과를 오염시키지 않게)
+			if err != nil {
+				return verify.E2EResult{}, err
+			}
+			if dep.Stop != nil {
+				defer dep.Stop()
+			}
+			return n.E2E.Run(ctx, e2eDir, dep.Env)
+		})
 		if err != nil {
 			return false, fmt.Errorf("E2E 실행 실패(제품 결함 아님): %w", err)
 		}
-		if !res.Passed && len(res.Failed) == 0 {
-			return false, fmt.Errorf("E2E를 실행하지 못했다(컴파일·환경 문제 추정, 조치 없음):\n%s", tail(res.Output, 1500))
-		}
+	}
+	res := out.Result
+	if !res.Passed && len(res.Failed) == 0 {
+		return false, fmt.Errorf("E2E를 실행하지 못했다(컴파일·환경 문제 추정, 조치 없음):\n%s", tail(res.Output, 1500))
+	}
+	if out.RetryErr != nil {
+		add(r.rep, "%s: %v — 처음의 실패를 그대로 처리", req.ID, out.RetryErr)
 	}
 	if res.Passed {
-		add(r.rep, "%s: 회귀 검사 통과(리비전 %s)", req.ID, short(r.head))
-		return false, n.Dev.CommentIssue(ctx, latest.Number, fmt.Sprintf("감사: 회귀 검사(E2E) 통과 — 리비전 `%s`\n\n%s", short(r.head), e2eMarker(key)))
+		note := ""
+		if len(out.Flaky) > 0 {
+			note = fmt.Sprintf(" — **간헐 실패 후 재시도 통과**(%s, %d회 시도). 통과로 보고 기록만 남깁니다. 테스트가 시간·경합·외부 상태에 기대는지 확인하세요", strings.Join(out.Flaky, ", "), out.Attempts)
+			add(r.rep, "%s: 회귀 검사 간헐 실패 후 통과(%s, %d회 시도, 리비전 %s)", req.ID, strings.Join(out.Flaky, ", "), out.Attempts, short(r.head))
+		} else {
+			add(r.rep, "%s: 회귀 검사 통과(리비전 %s)", req.ID, short(r.head))
+		}
+		return false, n.Dev.CommentIssue(ctx, latest.Number, fmt.Sprintf("감사: 회귀 검사(E2E) 통과 — 리비전 `%s`%s\n\n%s", short(r.head), note, e2eMarker(key)))
 	}
-	add(r.rep, "%s: 회귀 검사 실패 %d건(리비전 %s)", req.ID, len(res.Failed), short(r.head))
+	add(r.rep, "%s: 회귀 검사 실패 %d건(리비전 %s, %d회 시도)", req.ID, len(res.Failed), short(r.head), out.Attempts)
 	var b strings.Builder
 	b.WriteString("검증을 통과했던 요구사항이 현재 리비전에서 **E2E에 실패**합니다(회귀).\n\n실패한 테스트:\n")
 	for _, f := range res.Failed {
 		fmt.Fprintf(&b, "- `%s`\n", f)
 	}
+	b.WriteString(verify.RetrySection(out))
 	b.WriteString("\n<details><summary>E2E 출력(끝부분)</summary>\n\n```\n" + tail(res.Output, 4000) + "\n```\n</details>\n")
 	title := fmt.Sprintf("회귀: %s 외 %d건 실패", res.Failed[0], len(res.Failed)-1)
 	if len(res.Failed) == 1 {

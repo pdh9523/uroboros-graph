@@ -100,6 +100,8 @@ type Config struct {
 	Model            string
 	PluginDirs       []string
 	Now              func() time.Time // 증거 시각(테스트용, 기본 time.Now)
+	// E2ERetries는 E2E가 실패했을 때 같은 리비전을 새 배포 환경에서 다시 돌리는 최대 횟수다(0이면 재시도하지 않는다).
+	E2ERetries int
 }
 
 func (c Config) now() time.Time {
@@ -249,42 +251,69 @@ func short(sha string) string {
 	return sha
 }
 
-// verify는 배포된 리비전에 대해 E2E를 돌려 통과·실패를 처리한다.
-func (n *Node) verify(ctx context.Context, c candidate, deployed string, rep *Report) error {
-	dep, err := n.Deploy.Deploy(ctx, deployed)
+// runE2E는 새 배포 환경을 준비해 E2E를 한 번 실행한다(끝나면 환경을 정리한다). 재시도도 이 함수를 쓰므로
+// 매번 새 환경이다 — 앞 시도가 남긴 상태(잠긴 계정, 소진된 시드)가 재시도 결과를 오염시키지 않는다.
+// 리비전이 빌드·기동되지 않으면 *RevisionError 를 그대로 돌려준다.
+func (n *Node) runE2E(ctx context.Context, rev, e2eDir string) (E2EResult, error) {
+	dep, err := n.Deploy.Deploy(ctx, rev)
 	var rerr *RevisionError
 	if errors.As(err, &rerr) {
-		// 리비전 자체가 빌드·기동되지 않는다. E2E는 돌릴 수 없지만 제품 결함이므로 버그 티켓을 발행한다.
-		add(rep, "%s: 리비전 %s 이 %s되지 않음 — 버그로 처리", c.Req.ID, short(deployed), rerr.Phase)
-		return n.fail(ctx, c, deployed, E2EResult{Passed: false, Failed: []string{"리비전 " + rerr.Phase}, Output: rerr.Output}, rep)
+		return E2EResult{}, err
 	}
 	if err != nil {
-		return fmt.Errorf("배포 환경 준비 실패(제품 버그 아님): %w", err)
+		return E2EResult{}, fmt.Errorf("배포 환경 준비 실패(제품 버그 아님): %w", err)
 	}
 	if dep.Stop != nil {
 		defer dep.Stop()
 	}
-	e2eDir := filepath.Join(n.Cfg.SpecRoot, "specs", c.Req.ID, "e2e")
 	res, err := n.E2E.Run(ctx, e2eDir, dep.Env)
 	if err != nil {
-		return fmt.Errorf("E2E 실행 실패(제품 버그 아님): %w", err)
+		return E2EResult{}, fmt.Errorf("E2E 실행 실패(제품 버그 아님): %w", err)
 	}
+	return res, nil
+}
+
+// verify는 배포된 리비전에 대해 E2E를 돌려 통과·실패를 처리한다.
+// 실패하면 같은 리비전을 새 배포 환경에서 Config.E2ERetries 번까지 다시 돌린다. 재시도에서 통과하면 간헐 실패로 기록하고
+// 통과로 본다(버그 티켓 없음). 계속 실패할 때만 버그다.
+func (n *Node) verify(ctx context.Context, c candidate, deployed string, rep *Report) error {
+	e2eDir := filepath.Join(n.Cfg.SpecRoot, "specs", c.Req.ID, "e2e")
+	out, err := RetryFlaky(ctx, n.Cfg.E2ERetries, func(ctx context.Context, _ int) (E2EResult, error) {
+		return n.runE2E(ctx, deployed, e2eDir)
+	})
+	var rerr *RevisionError
+	if errors.As(err, &rerr) {
+		// 리비전 자체가 빌드·기동되지 않는다. E2E는 돌릴 수 없지만 제품 결함이므로 버그 티켓을 발행한다(재시도하지 않는다).
+		add(rep, "%s: 리비전 %s 이 %s되지 않음 — 버그로 처리", c.Req.ID, short(deployed), rerr.Phase)
+		return n.fail(ctx, c, deployed, Outcome{Attempts: 1, Result: E2EResult{Passed: false, Failed: []string{"리비전 " + rerr.Phase}, Output: rerr.Output}}, rep)
+	}
+	if err != nil {
+		return err
+	}
+	res := out.Result
 	if !res.Passed && len(res.Failed) == 0 {
 		// 실패한 테스트가 하나도 없는데 통과도 아니면 테스트를 돌리지 못한 것이다. 구현 결함의 증거가 아니다.
 		return fmt.Errorf("E2E를 실행하지 못했다(컴파일·환경 문제 추정, 버그 티켓 없음):\n%s", tail(res.Output, 1500))
 	}
-	if res.Passed {
-		add(rep, "%s: E2E 통과(리비전 %s)", c.Req.ID, short(deployed))
-		return n.pass(ctx, c, deployed, rep)
+	if out.RetryErr != nil {
+		add(rep, "%s: %v — 처음의 실패를 그대로 처리", c.Req.ID, out.RetryErr)
 	}
-	add(rep, "%s: E2E 실패 %d건(리비전 %s)", c.Req.ID, len(res.Failed), short(deployed))
-	return n.fail(ctx, c, deployed, res, rep)
+	if res.Passed {
+		if len(out.Flaky) > 0 {
+			add(rep, "%s: E2E 간헐 실패 후 통과(%s, %d회 시도, 리비전 %s) — 통과로 처리하고 기록", c.Req.ID, strings.Join(out.Flaky, ", "), out.Attempts, short(deployed))
+		} else {
+			add(rep, "%s: E2E 통과(리비전 %s)", c.Req.ID, short(deployed))
+		}
+		return n.pass(ctx, c, deployed, out.Flaky, rep)
+	}
+	add(rep, "%s: E2E 실패 %d건(리비전 %s, %d회 시도)", c.Req.ID, len(res.Failed), short(deployed), out.Attempts)
+	return n.fail(ctx, c, deployed, out, rep)
 }
 
 // pass는 FE 통합 요청을 확보한 뒤 승격 PR을 자동 병합한다.
 // FE 이슈를 먼저 만드는 이유: 승격이 병합되면 이 요구사항은 더 이상 검증 대상이 아니라 재시도할 수 없다.
 // FE 이슈 발행은 멱등이라 승격이 실패해 재시도돼도 중복되지 않는다.
-func (n *Node) pass(ctx context.Context, c candidate, rev string, rep *Report) error {
+func (n *Node) pass(ctx context.Context, c candidate, rev string, flaky []string, rep *Report) error {
 	if n.FE != nil {
 		created, err := n.ensureFEIssue(ctx, c, rev)
 		if err != nil {
@@ -294,7 +323,7 @@ func (n *Node) pass(ctx context.Context, c candidate, rev string, rep *Report) e
 			add(rep, "%s: FE 저장소에 API 통합 요청 이슈 발행", c.Req.ID)
 		}
 	}
-	num, err := n.promote(ctx, c, rev)
+	num, err := n.promote(ctx, c, rev, flaky)
 	if err != nil {
 		return fmt.Errorf("승격: %w", err)
 	}
@@ -329,7 +358,7 @@ func (n *Node) ensureFEIssue(ctx context.Context, c candidate, rev string) (bool
 
 // promote는 스펙 저장소에 승격 PR(confirmed → verified)을 만들어 사람 승인 없이 병합한다.
 // 이전 시도에서 병합에 실패해 PR이 남아 있으면 그것을 재사용한다.
-func (n *Node) promote(ctx context.Context, c candidate, rev string) (int, error) {
+func (n *Node) promote(ctx context.Context, c candidate, rev string, flaky []string) (int, error) {
 	branch := "verify/" + c.Req.ID
 	prs, err := n.Spec.ListPRs(ctx, "open")
 	if err != nil {
@@ -353,7 +382,7 @@ func (n *Node) promote(ctx context.Context, c candidate, rev string) (int, error
 			return 0, err
 		}
 		// 자동 승인 가능한 엣지(verify: confirmed → verified)만 허용된다. 다른 전이는 게이트가 거부한다.
-		ev := core.Evidence{Rev: rev, ContractHash: c.Hashes.Contract, E2EHash: c.Hashes.E2E, At: n.Cfg.now().UTC().Format(time.RFC3339)}
+		ev := core.Evidence{Rev: rev, ContractHash: c.Hashes.Contract, E2EHash: c.Hashes.E2E, At: n.Cfg.now().UTC().Format(time.RFC3339), Flaky: strings.Join(flaky, ", ")}
 		if err := cat.Verify(c.Req.ID, ev, core.Verify, core.Auto); err != nil {
 			return 0, err
 		}
@@ -364,7 +393,7 @@ func (n *Node) promote(ctx context.Context, c candidate, rev string) (int, error
 			Dir: dir, Branch: branch, Base: n.Cfg.Base,
 			Title:         fmt.Sprintf("[verify] %s 검증 완료", c.Req.ID),
 			CommitMessage: fmt.Sprintf("chore: %s 검증 완료 → verified (리비전 %s)", c.Req.ID, short(rev)),
-			Body:          fmt.Sprintf("요구사항 `%s`가 배포 리비전 `%s`에서 E2E를 통과해 `verified`로 승격합니다(자동 병합).", c.Req.ID, rev),
+			Body:          promotionBody(c.Req.ID, rev, flaky),
 		})
 		if err != nil {
 			return 0, err
@@ -381,13 +410,14 @@ func (n *Node) promote(ctx context.Context, c candidate, rev string) (int, error
 
 // fail은 실패 원인을 분석해 개발 저장소에 버그 티켓을 발행한다.
 // 분석 세션이 실패해도 실패 사실은 반드시 티켓으로 남긴다(원인 분석 없이).
-func (n *Node) fail(ctx context.Context, c candidate, rev string, res E2EResult, rep *Report) error {
+func (n *Node) fail(ctx context.Context, c candidate, rev string, out Outcome, rep *Report) error {
+	res := out.Result
 	a, cost, aerr := n.analyze(ctx, c, rev, res)
 	if aerr != nil {
 		add(rep, "%s: 원인 분석 실패(%v) — 분석 없이 버그 티켓 발행", c.Req.ID, aerr)
 	}
 	title := fmt.Sprintf("[%s] 버그: %s", c.Req.ID, failureTitle(a, res.Failed))
-	body := bugBody(c, rev, res, a, aerr, cost)
+	body := bugBody(c, rev, out, a, aerr, cost)
 
 	for l, d := range map[string]string{dev.LabelTicket: "요구사항 구현 티켓", dev.LabelBug: "검증 실패로 발행된 버그 티켓", github.ReqLabel(c.Req.ID): "요구사항 " + c.Req.ID} {
 		if err := n.Dev.EnsureLabel(ctx, l, d); err != nil {
@@ -437,7 +467,8 @@ func (n *Node) analyze(ctx context.Context, c candidate, rev string, res E2EResu
 	return a, out.CostUSD, err
 }
 
-func bugBody(c candidate, rev string, res E2EResult, a Analysis, aerr error, cost float64) string {
+func bugBody(c candidate, rev string, out Outcome, a Analysis, aerr error, cost float64) string {
+	res := out.Result
 	var b strings.Builder
 	fmt.Fprintf(&b, "요구사항 `%s` — %s\n\n", c.Req.ID, c.Req.Title)
 	fmt.Fprintf(&b, "## 현상\nE2E 검증에서 실패했습니다.\n- 검증한 리비전: `%s` (구현 병합 커밋 `%s`, 이전 티켓 #%d)\n- 실패한 테스트:\n", rev, short(c.MergeSHA), c.Ticket)
@@ -447,6 +478,7 @@ func bugBody(c candidate, rev string, res E2EResult, a Analysis, aerr error, cos
 	if a.Phenomenon != "" {
 		fmt.Fprintf(&b, "\n%s\n", a.Phenomenon)
 	}
+	b.WriteString(RetrySection(out))
 	b.WriteString("\n<details><summary>E2E 출력(끝부분)</summary>\n\n```\n" + tail(res.Output, 4000) + "\n```\n</details>\n")
 	b.WriteString("\n## 원인 분석 (AI 추정)\n")
 	switch {
@@ -463,5 +495,38 @@ func bugBody(c candidate, rev string, res E2EResult, a Analysis, aerr error, cos
 	}
 	fmt.Fprintf(&b, "\n## 수정 기준\n스펙(`specs/%s/`)의 계약·인수 조건이 기준입니다. 위 테스트가 통과하도록 구현을 고칩니다.\n\n%s\n<!-- uroboros:verify rev=%s -->",
 		c.Req.ID, dev.TicketMarker(c.Hash), rev)
+	return b.String()
+}
+
+func promotionBody(id, rev string, flaky []string) string {
+	body := fmt.Sprintf("요구사항 `%s`가 배포 리비전 `%s`에서 E2E를 통과해 `verified`로 승격합니다(자동 병합).", id, rev)
+	if len(flaky) > 0 {
+		body += fmt.Sprintf("\n\n⚠️ **간헐 실패:** 다음 테스트가 먼저 실패했다가 같은 리비전의 재시도(새 배포 환경)에서 통과했습니다: %s. 증거 원장(`evidence.flaky`)에 기록했습니다. 테스트가 시간·경합·외부 상태에 기대는지 확인하세요.", strings.Join(flaky, ", "))
+	}
+	return body
+}
+
+// RetrySection은 재시도 결과를 버그 티켓에 알린다. 같은 리비전에서 새 배포 환경으로 다시 돌려도 계속 실패했다는 것은
+// 간헐 실패가 아니라 결정적 실패일 가능성이 높다는 근거다. 재시도를 하지 못했으면 그 사실도 남긴다.
+func RetrySection(o Outcome) string {
+	if o.Attempts <= 1 && o.RetryErr == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n## 재시도\n")
+	if o.Attempts > 1 {
+		fmt.Fprintf(&b, "같은 리비전을 새 배포 환경에서 총 %d회 실행했고 모두 실패했습니다.\n", o.Attempts)
+		for i, h := range o.History {
+			fmt.Fprintf(&b, "- %d회차 실패: %s\n", i+1, strings.Join(h, ", "))
+		}
+		if o.StableFailure() {
+			b.WriteString("매번 같은 테스트가 실패하므로 간헐 실패가 아니라 결정적 실패일 가능성이 높습니다.\n")
+		} else {
+			b.WriteString("시도마다 실패한 테스트가 달라 간헐적인 요소가 섞여 있을 수 있습니다. 그래도 통과한 시도가 없어 버그로 발행합니다.\n")
+		}
+	}
+	if o.RetryErr != nil {
+		fmt.Fprintf(&b, "재시도를 끝까지 하지 못했습니다: %v\n", o.RetryErr)
+	}
 	return b.String()
 }

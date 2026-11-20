@@ -123,3 +123,29 @@ func TestParseRejectsEvidenceOnNonVerified(t *testing.T) {
 		}
 	}
 }
+
+func TestEvidenceFlakyFieldRoundTripAndEquality(t *testing.T) {
+	ev := goodEvidence
+	ev.Flaky = "TestRace"
+	c := confirmedCat(t, "A")
+	if err := c.Verify("A", ev, Verify, Auto); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := c.Marshal()
+	if !strings.Contains(string(b), `"flaky": "TestRace"`) {
+		t.Errorf("직렬화: %s", b)
+	}
+	back, err := Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := back.Get("A"); r.Evidence == nil || *r.Evidence != ev {
+		t.Errorf("왕복: %+v", r.Evidence)
+	}
+	// 간헐이 없으면 키도 없다(기존 카탈로그와 diff 가 생기지 않는다).
+	d := confirmedCat(t, "B")
+	d.Verify("B", goodEvidence, Verify, Auto)
+	if b, _ := d.Marshal(); strings.Contains(string(b), "flaky") {
+		t.Errorf("간헐 없으면 키 없음: %s", b)
+	}
+}
