@@ -15,6 +15,12 @@ on:
     types: [closed]
   pull_request:
     types: [closed]
+  # 기획서를 커밋하면 바로 upstream 부터 시작한다(다음 예약 실행이나 다른 이벤트를 기다리지 않는다). 기획서 외의 변경(카탈로그 PR 병합 등)은 이 트리거를 일으키지 않는다.
+  push:
+    branches:
+      - "[[ .Base ]]"
+    paths:
+      - "[[ .PlanDir ]]/**"
   # 개발 저장소의 main 이 바뀌면(구현 PR 병합 등) 개발 저장소의 알림 워크플로우(`graph init notify`)가 이 이벤트를 보낸다.
   repository_dispatch:
     types:
@@ -44,6 +50,8 @@ jobs:
       model: ${{ vars.UROBOROS_MODEL }}
       # 새로 결정할 것이 생기면 현황 이슈에 멘션할 사용자명(쉼표로 구분). 비우면 멘션 없이 코멘트만 달린다.
       deciders: ${{ vars.UROBOROS_DECIDERS }}
+      # 한 실행에서 최대 패스 수. 진행이 있으면 사람의 이벤트를 기다리지 않고 같은 실행 안에서 이어 간다(1이면 한 번만).
+      passes: ${{ vars.UROBOROS_PASSES || '4' }}
       # dev 노드의 GitHub 필수 상태 검사 확인(on|off). 필수 검사를 쓰지 않고 토큰에 검사 읽기 권한을 주지 않았다면 off.
       required-checks: ${{ vars.UROBOROS_REQUIRED_CHECKS || 'on' }}
     secrets: inherit

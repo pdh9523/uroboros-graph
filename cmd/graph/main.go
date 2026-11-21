@@ -5,6 +5,7 @@
 //	graph init notify -spec-repo o/n [-branch main] [-out FILE]    개발 저장소의 변경을 스펙 저장소 순환에 알리는 워크플로우 생성
 //	graph init spec-check [-tool-ref v0.1.0] [-out FILE]        스펙 PR 검사(PR 가드) 호출 파일 생성
 //	graph check spec-pr -root . -base origin/main [-head HEAD]   스펙 PR이 병합돼도 안전한지 결정론적으로 검사
+//	graph run cycle -spec-root S -dev-root D [-nodes a,b] [-passes 4]   노드를 순서대로 돌리고 외부 상태가 바뀌었으면 같은 실행 안에서 한 패스 더(연속 패스)
 //	graph run upstream [-repo o/n] [-root .] [-plan-dir plan]  기획서 변경을 카탈로그 PR로 반영
 //	graph run spec-drive [-repo owner/name] [-root .]   스펙 저장소에서 spec-drive 한 사이클 실행
 //	graph run dev -spec-root S -dev-root D [-spec-repo o/n] [-dev-repo o/n]   개발 저장소에서 dev 한 사이클 실행
@@ -31,6 +32,7 @@ import (
 	"github.com/pdh9523/uroboros-graph/internal/ai"
 	"github.com/pdh9523/uroboros-graph/internal/check"
 	"github.com/pdh9523/uroboros-graph/internal/core"
+	"github.com/pdh9523/uroboros-graph/internal/cycle"
 	"github.com/pdh9523/uroboros-graph/internal/execx"
 	"github.com/pdh9523/uroboros-graph/internal/github"
 	"github.com/pdh9523/uroboros-graph/internal/gitws"
@@ -72,6 +74,8 @@ func run(ctx context.Context, args []string) error {
 		return initSpecCheck(args[2:])
 	case "check spec-pr":
 		return checkSpecPR(ctx, args[2:])
+	case "run cycle":
+		return runCycle(ctx, args[2:])
 	case "run upstream":
 		return runUpstream(ctx, args[2:])
 	case "run spec-drive":
@@ -164,12 +168,13 @@ func initWorkflow(args []string) error {
 	toolRef := fs.String("tool-ref", "main", "도구의 브랜치·태그(재현성을 위해 태그 고정을 권장)")
 	cron := fs.String("cron", "7 * * * *", "실행 주기(cron)")
 	planDir := fs.String("plan-dir", "plan", "기획서 디렉터리")
+	base := fs.String("base", "main", "스펙 저장소 기본 브랜치(기획서를 push 하면 순환을 시작할 브랜치)")
 	out := fs.String("out", ".github/workflows/uroboros.yml", "생성할 파일")
 	force := fs.Bool("force", false, "이미 있는 파일을 덮어쓴다")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	y, err := initcmd.Render(initcmd.Params{DevRepo: *devRepo, FERepo: *feRepo, ToolRepo: *toolRepo, ToolRef: *toolRef, Cron: *cron, PlanDir: *planDir})
+	y, err := initcmd.Render(initcmd.Params{DevRepo: *devRepo, FERepo: *feRepo, ToolRepo: *toolRepo, ToolRef: *toolRef, Cron: *cron, PlanDir: *planDir, Base: *base})
 	if err != nil {
 		return err
 	}
@@ -260,6 +265,100 @@ func checkSpecPR(ctx context.Context, args []string) error {
 		return errors.New("스펙 PR 검사 실패")
 	}
 	return nil
+}
+
+// cycleParams는 한 순환에서 노드들이 공유하는 설정이다.
+type cycleParams struct {
+	specRoot, devRoot, specRepo, devRepo, feRepo string
+	planDir, model, requiredChecks               string
+}
+
+// nodeArgs는 노드마다 `graph run <노드>` 에 넘길 인자다. 워크플로우가 노드를 따로 실행하던 명령과 같다.
+func (p cycleParams) nodeArgs() map[string][]string {
+	verify := []string{"-spec-root", p.specRoot, "-dev-root", p.devRoot, "-spec-repo", p.specRepo, "-dev-repo", p.devRepo}
+	if p.feRepo != "" { // 비어 있으면 API 통합 요청 이슈를 만들지 않는다
+		verify = append(verify, "-fe-repo", p.feRepo)
+	}
+	verify = append(verify, "-model", p.model)
+	return map[string][]string{
+		"upstream":   {"-root", p.specRoot, "-repo", p.specRepo, "-plan-dir", p.planDir, "-model", p.model},
+		"spec-drive": {"-root", p.specRoot, "-repo", p.specRepo, "-model", p.model},
+		"dev": {"-spec-root", p.specRoot, "-dev-root", p.devRoot, "-spec-repo", p.specRepo, "-dev-repo", p.devRepo,
+			"-required-checks", p.requiredChecks, "-model", p.model},
+		"verify": verify,
+		"audit": {"-spec-root", p.specRoot, "-dev-root", p.devRoot, "-spec-repo", p.specRepo, "-dev-repo", p.devRepo,
+			"-model", p.model},
+	}
+}
+
+func runCycle(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("run cycle", flag.ContinueOnError)
+	specRoot := fs.String("spec-root", ".", "스펙 저장소 클론 경로(병합 대상 브랜치 상태여야 한다)")
+	devRoot := fs.String("dev-root", "", "개발 저장소 클론 경로(필수)")
+	specRepo := fs.String("spec-repo", "", "스펙 저장소 owner/name (비우면 spec-root의 원격에서 추정)")
+	devRepo := fs.String("dev-repo", "", "개발 저장소 owner/name (비우면 dev-root의 원격에서 추정)")
+	feRepo := fs.String("fe-repo", "", "프런트엔드 저장소 owner/name (비우면 API 통합 요청 이슈를 만들지 않는다)")
+	planDir := fs.String("plan-dir", "plan", "기획서 디렉터리")
+	specBase := fs.String("spec-base", "main", "스펙 저장소 기본 브랜치")
+	model := fs.String("model", "", "AI 세션 모델(비우면 기본값)")
+	nodesCSV := fs.String("nodes", strings.Join(cycle.Canonical, ","), "실행할 노드(쉼표로 구분). 실행 순서는 항상 upstream → spec-drive → dev → verify → audit 이다")
+	passes := fs.Int("passes", 4, "한 실행에서 최대 패스 수(1~10). 한 패스가 카탈로그·PR·이슈를 바꿨으면 같은 실행 안에서 한 패스 더 돈다. 1이면 한 번만 돈다")
+	requiredChecks := fs.String("required-checks", "on", "dev 노드의 GitHub 필수 상태 검사 확인(on|off)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *devRoot == "" {
+		return errors.New("-dev-root 가 필요하다")
+	}
+	if *passes < 1 || *passes > 10 {
+		return fmt.Errorf("-passes 는 1~10 이어야 한다: %d", *passes)
+	}
+	names, err := cycle.ParseNodes(*nodesCSV)
+	if err != nil {
+		return err
+	}
+	absSpec, err := filepath.Abs(*specRoot)
+	if err != nil {
+		return err
+	}
+	absDev, err := filepath.Abs(*devRoot)
+	if err != nil {
+		return err
+	}
+	r := execx.OS{}
+	if *specRepo == "" {
+		if *specRepo, err = inferRepo(ctx, r, absSpec); err != nil {
+			return fmt.Errorf("스펙 저장소를 추정하지 못했다(-spec-repo로 지정): %w", err)
+		}
+	}
+	if *devRepo == "" {
+		if *devRepo, err = inferRepo(ctx, r, absDev); err != nil {
+			return fmt.Errorf("개발 저장소를 추정하지 못했다(-dev-repo로 지정): %w", err)
+		}
+	}
+
+	params := cycleParams{specRoot: absSpec, devRoot: absDev, specRepo: *specRepo, devRepo: *devRepo, feRepo: *feRepo,
+		planDir: *planDir, model: *model, requiredChecks: *requiredChecks}
+	nodeArgs := params.nodeArgs()
+	runners := map[string]func(context.Context, []string) error{
+		"upstream": runUpstream, "spec-drive": runSpecDrive, "dev": runDev, "verify": runVerify, "audit": runAudit,
+	}
+	var nodes []cycle.Node
+	for _, name := range names {
+		name := name
+		nodes = append(nodes, cycle.Node{Name: name, Run: func(ctx context.Context) error { return runners[name](ctx, nodeArgs[name]) }})
+	}
+
+	fingerprint := func(ctx context.Context) (string, error) {
+		catalog := func(ctx context.Context) (*core.Catalog, error) {
+			return status.LoadCatalog(ctx, r, absSpec, *specBase)
+		}
+		return cycle.WorldFingerprint(ctx, catalog,
+			cycle.Repo{Name: *specRepo, Src: &github.Client{R: r, Repo: *specRepo}},
+			cycle.Repo{Name: *devRepo, Src: &github.Client{R: r, Repo: *devRepo}})
+	}
+	_, err = cycle.Run(ctx, nodes, fingerprint, cycle.Options{MaxPasses: *passes, Out: os.Stdout})
+	return err
 }
 
 func runUpstream(ctx context.Context, args []string) error {

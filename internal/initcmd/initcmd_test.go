@@ -42,11 +42,14 @@ type workflow struct {
 				Default string `yaml:"default"`
 			} `yaml:"inputs"`
 		} `yaml:"workflow_dispatch"`
-		Issues       struct{ Types []string }    `yaml:"issues"`
-		PullRequest  struct{ Types []string }    `yaml:"pull_request"`
-		RepoDispatch struct{ Types []string }    `yaml:"repository_dispatch"`
-		Push         struct{ Branches []string } `yaml:"push"`
-		Call         struct {
+		Issues       struct{ Types []string } `yaml:"issues"`
+		PullRequest  struct{ Types []string } `yaml:"pull_request"`
+		RepoDispatch struct{ Types []string } `yaml:"repository_dispatch"`
+		Push         struct {
+			Branches []string `yaml:"branches"`
+			Paths    []string `yaml:"paths"`
+		} `yaml:"push"`
+		Call struct {
 			Inputs map[string]struct {
 				Type     string `yaml:"type"`
 				Default  string `yaml:"default"`
@@ -322,110 +325,6 @@ func TestCycleAuthSelectionRunsCorrectlyInBash(t *testing.T) {
 	}
 }
 
-func TestCycleNodesRunInOrderIndependentlyAndStatusLast(t *testing.T) {
-	_, w := loadCycle(t)
-	steps := w.Jobs["cycle"].Steps
-	order := []string{"upstream", "spec-drive", "dev", "verify", "audit"}
-	prev := -1
-	for _, n := range order {
-		i := indexOf(steps, n)
-		if i < 0 {
-			t.Fatalf("노드 단계 %s 없음", n)
-		}
-		if i <= prev {
-			t.Errorf("노드 실행 순서가 upstream → spec-drive → dev → verify → audit 여야 함: %s", n)
-		}
-		prev = i
-		s := steps[i]
-		if !strings.Contains(s.If, "!cancelled()") || strings.Contains(s.If, "success()") {
-			t.Errorf("%s: 앞 노드가 실패해도 실행돼야 함: %q", n, s.If)
-		}
-		if !strings.Contains(s.If, "',"+n+",'") {
-			t.Errorf("%s: NODES 입력으로 선택할 수 있어야 함: %q", n, s.If)
-		}
-		for _, frag := range []string{"set +e", "set -o pipefail", "${PIPESTATUS[0]}", `exit "$rc"`} {
-			if !strings.Contains(s.Run, frag) {
-				t.Errorf("%s: 단계 스크립트에 %q 없음", n, frag)
-			}
-		}
-		if s.Shell != "bash" {
-			t.Errorf("%s: shell", n)
-		}
-	}
-	last := steps[len(steps)-1]
-	if last.Name != "현황" || !strings.Contains(last.If, "!cancelled()") || !strings.Contains(last.Run, "graph status") {
-		t.Errorf("마지막 단계는 실패해도 항상 현황을 남겨야 함: %+v", last)
-	}
-}
-
-func TestCycleNodeCommands(t *testing.T) {
-	_, w := loadCycle(t)
-	j := w.Jobs["cycle"]
-	cmd := func(n string) string { return j.Steps[indexOf(j.Steps, n)].Run }
-
-	if !strings.Contains(cmd("upstream"), `-plan-dir "$PLAN_DIR"`) || !strings.Contains(cmd("upstream"), "-root spec") {
-		t.Errorf("upstream: %s", cmd("upstream"))
-	}
-	if !strings.Contains(cmd("audit"), "-spec-root spec -dev-root dev") || !strings.Contains(cmd("audit"), `-dev-repo "$DEV_REPO"`) || !strings.Contains(cmd("audit"), "run audit") {
-		t.Errorf("audit: %s", cmd("audit"))
-	}
-	if !strings.Contains(cmd("dev"), "-spec-root spec -dev-root dev") || !strings.Contains(cmd("dev"), `-dev-repo "$DEV_REPO"`) {
-		t.Errorf("dev: %s", cmd("dev"))
-	}
-	// FE 저장소는 비어 있지 않을 때만 verify 에 전달한다.
-	v := cmd("verify")
-	if !strings.Contains(v, `[ -z "$FE_REPO" ] || fe_args=(-fe-repo "$FE_REPO")`) || !strings.Contains(v, `"${fe_args[@]}"`) {
-		t.Errorf("FE 저장소 조건부 전달: %s", v)
-	}
-	for _, n := range []string{"upstream", "spec-drive", "dev", "verify", "audit"} {
-		if !strings.Contains(cmd(n), `-model "$MODEL"`) {
-			t.Errorf("%s: 모델 전달 없음", n)
-		}
-	}
-	for k, want := range map[string]string{
-		"DEV_REPO": "${{ inputs.dev-repo }}", "FE_REPO": "${{ inputs.fe-repo }}", "PLAN_DIR": "${{ inputs.plan-dir }}",
-		"MODEL": "${{ inputs.model }}", "NODES": "${{ inputs.nodes }}", "SPEC_REPO": "${{ github.repository }}", "DECIDERS": "${{ inputs.deciders }}",
-	} {
-		if j.Env[k] != want {
-			t.Errorf("env %s = %q, want %q", k, j.Env[k], want)
-		}
-	}
-}
-
-// verify 단계의 FE 인자 처리를 실제 bash로 확인한다(빈 배열 확장이 set -u 없이도 인자를 남기지 않아야 한다).
-func TestCycleVerifyFEArgsBehavior(t *testing.T) {
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("bash 없음")
-	}
-	_, w := loadCycle(t)
-	j := w.Jobs["cycle"]
-	script := j.Steps[indexOf(j.Steps, "verify")].Run
-	dir := t.TempDir()
-	// 인자를 그대로 출력하는 가짜 graph.
-	if err := os.WriteFile(filepath.Join(dir, "graph"), []byte("#!/bin/bash\nprintf 'ARGS:%s\\n' \"$*\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	run := func(fe string) string {
-		sum := filepath.Join(dir, "summary")
-		os.WriteFile(sum, nil, 0o644)
-		cmd := exec.Command(bash, "-c", script)
-		cmd.Dir = dir
-		cmd.Env = []string{"SPEC_REPO=o/spec", "DEV_REPO=o/dev", "FE_REPO=" + fe, "MODEL=", "GITHUB_STEP_SUMMARY=" + sum, "PATH=" + os.Getenv("PATH")}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("fe=%q: %v\n%s", fe, err, out)
-		}
-		return string(out)
-	}
-	if out := run(""); strings.Contains(out, "-fe-repo") || !strings.Contains(out, "-dev-repo o/dev") {
-		t.Errorf("FE 없음: %s", out)
-	}
-	if out := run("o/fe"); !strings.Contains(out, "-fe-repo o/fe") {
-		t.Errorf("FE 있음: %s", out)
-	}
-}
-
 func TestCycleCheckoutsAndToolSetup(t *testing.T) {
 	_, w := loadCycle(t)
 	steps := w.Jobs["cycle"].Steps
@@ -453,7 +352,7 @@ func TestCycleCheckoutsAndToolSetup(t *testing.T) {
 	if g := steps[indexOf(steps, "git 사용자 설정")].Run; !strings.Contains(g, "user.name") || !strings.Contains(g, "user.email") {
 		t.Errorf("도구가 커밋하므로 git 사용자가 필요: %s", g)
 	}
-	if !(indexOf(steps, "도구 체크아웃") < indexOf(steps, "graph 빌드") && indexOf(steps, "graph 빌드") < indexOf(steps, "upstream")) {
+	if !(indexOf(steps, "도구 체크아웃") < indexOf(steps, "graph 빌드") && indexOf(steps, "graph 빌드") < indexOf(steps, "순환")) {
 		t.Error("도구를 빌드한 뒤에 노드를 실행해야 함")
 	}
 }

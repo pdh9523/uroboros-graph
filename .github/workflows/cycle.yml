@@ -33,6 +33,10 @@ on:
         description: "AI 세션 모델(비우면 기본값)"
         type: string
         default: ""
+      passes:
+        description: "한 실행에서 최대 패스 수(1~10). 한 패스가 카탈로그·PR·이슈를 바꿨으면 같은 실행 안에서 한 패스 더 돈다. 1이면 한 번만 돈다"
+        type: string
+        default: "4"
       required-checks:
         description: "dev 노드가 GitHub 필수 상태 검사를 확인할지(on|off). 필수 검사를 쓰지 않고 토큰에 검사 읽기 권한(Checks·Commit statuses: Read)을 주지 않았다면 off"
         type: string
@@ -61,6 +65,7 @@ jobs:
       NODES: ${{ inputs.nodes }}
       DECIDERS: ${{ inputs.deciders }}
       REQUIRED_CHECKS: ${{ inputs.required-checks }}
+      PASSES: ${{ inputs.passes }}
     steps:
       # claude 인증은 구독 토큰(`claude setup-token`) 또는 API 키 중 하나면 된다. 값이 있는 것 하나만 내보낸다.
       # 둘 다 비워 둔 채 환경에 넣으면 CLI가 빈 값을 인증으로 오인할 수 있고, 둘 다 있으면 의도치 않은 API 과금이 날 수 있다.
@@ -118,67 +123,19 @@ jobs:
           git config --global user.name "uroboros-bot"
           git config --global user.email "uroboros-bot@users.noreply.github.com"
 
-      # 노드는 서로 호출하지 않고 독립적으로 실행한다. 한 노드가 실패해도 나머지는 계속 돈다.
-      - name: upstream
-        if: ${{ !cancelled() && contains(format(',{0},', env.NODES), ',upstream,') }}
+      # 노드는 한 번의 실행 안에서 정해진 순서(upstream → spec-drive → dev → verify → audit)로 돈다. 한 패스가 카탈로그·PR·이슈를 바꿨으면
+      # (예: AI가 PR을 만들었다) 사람의 이벤트를 기다리지 않고 같은 실행 안에서 한 패스 더 돌아 리뷰·게이트까지 이어 간다(최대 PASSES회).
+      # 한 노드가 실패해도 나머지는 계속 돈다. 사람의 결정을 기다리는 단계는 상태가 바뀌지 않으므로 거기서 멈춘다.
+      - name: 순환
         shell: bash
         run: |
           set +e
           set -o pipefail
-          echo "### upstream" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          ./graph run upstream -root spec -repo "$SPEC_REPO" -plan-dir "$PLAN_DIR" -model "$MODEL" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-          rc=${PIPESTATUS[0]}
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          exit "$rc"
-      - name: spec-drive
-        if: ${{ !cancelled() && contains(format(',{0},', env.NODES), ',spec-drive,') }}
-        shell: bash
-        run: |
-          set +e
-          set -o pipefail
-          echo "### spec-drive" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          ./graph run spec-drive -root spec -repo "$SPEC_REPO" -model "$MODEL" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-          rc=${PIPESTATUS[0]}
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          exit "$rc"
-      - name: dev
-        if: ${{ !cancelled() && contains(format(',{0},', env.NODES), ',dev,') }}
-        shell: bash
-        run: |
-          set +e
-          set -o pipefail
-          echo "### dev" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          ./graph run dev -spec-root spec -dev-root dev -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" -required-checks "$REQUIRED_CHECKS" -model "$MODEL" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-          rc=${PIPESTATUS[0]}
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          exit "$rc"
-      - name: verify
-        if: ${{ !cancelled() && contains(format(',{0},', env.NODES), ',verify,') }}
-        shell: bash
-        run: |
-          set +e
-          set -o pipefail
-          echo "### verify" >> "$GITHUB_STEP_SUMMARY"
+          echo "### 순환" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           fe_args=()
           [ -z "$FE_REPO" ] || fe_args=(-fe-repo "$FE_REPO")
-          ./graph run verify -spec-root spec -dev-root dev -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" "${fe_args[@]}" -model "$MODEL" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-          rc=${PIPESTATUS[0]}
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          exit "$rc"
-
-      - name: audit
-        if: ${{ !cancelled() && contains(format(',{0},', env.NODES), ',audit,') }}
-        shell: bash
-        run: |
-          set +e
-          set -o pipefail
-          echo "### audit" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          ./graph run audit -spec-root spec -dev-root dev -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" -model "$MODEL" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          ./graph run cycle -spec-root spec -dev-root dev -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" "${fe_args[@]}" -plan-dir "$PLAN_DIR" -nodes "$NODES" -passes "$PASSES" -required-checks "$REQUIRED_CHECKS" -model "$MODEL" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           rc=${PIPESTATUS[0]}
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"

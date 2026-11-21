@@ -35,6 +35,7 @@ type Params struct {
 	ToolRef  string // 도구 저장소의 브랜치·태그(재현성을 위해 태그나 커밋 고정을 권장)
 	Cron     string // 기본 매시간(정각을 피한 7분)
 	PlanDir  string // 기획서 디렉터리
+	Base     string // 스펙 저장소의 기본 브랜치(기획서 push 로 순환을 시작할 브랜치, 기본 main)
 }
 
 var repoRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
@@ -56,6 +57,9 @@ func Render(p Params) (string, error) {
 	if p.PlanDir == "" {
 		p.PlanDir = "plan"
 	}
+	if p.Base == "" {
+		p.Base = "main"
+	}
 	if !repoRe.MatchString(p.DevRepo) {
 		return "", fmt.Errorf("개발 저장소는 owner/name 형식이어야 한다: %q", p.DevRepo)
 	}
@@ -65,8 +69,11 @@ func Render(p Params) (string, error) {
 	if !repoRe.MatchString(p.ToolRepo) {
 		return "", fmt.Errorf("도구 저장소는 owner/name 형식이어야 한다: %q", p.ToolRepo)
 	}
-	if strings.ContainsAny(p.ToolRef, " \t\n\"'$`@{}") || strings.ContainsAny(p.PlanDir, " \t\n\"'$`;&|") {
+	if strings.ContainsAny(p.ToolRef, " \t\n\"'$`@{}") || strings.ContainsAny(p.PlanDir, " \t\n\"'$`;&|\\") {
 		return "", fmt.Errorf("ref·plan-dir에 공백이나 셸 특수문자가 있다")
+	}
+	if !branchRe.MatchString(p.Base) {
+		return "", fmt.Errorf("브랜치 이름에 허용되지 않는 문자가 있다: %q", p.Base)
 	}
 	if len(strings.Fields(p.Cron)) != 5 || strings.ContainsAny(p.Cron, "\"\n") {
 		return "", fmt.Errorf("cron은 5개 필드여야 한다: %q", p.Cron)
@@ -83,7 +90,7 @@ func Render(p Params) (string, error) {
 	var b bytes.Buffer
 	err = tmpl.Execute(&b, map[string]any{
 		"Cron": p.Cron, "DevRepo": p.DevRepo, "FERepo": feRepo, "ToolRepo": p.ToolRepo, "ToolRef": p.ToolRef,
-		"DefaultNodes": defaultNodes, "PlanDir": p.PlanDir, "EventType": EventType,
+		"DefaultNodes": defaultNodes, "PlanDir": p.PlanDir, "EventType": EventType, "Base": p.Base,
 	})
 	return b.String(), err
 }
