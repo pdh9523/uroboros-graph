@@ -30,7 +30,7 @@ func TestCycleDeclaresDecidersAndPublishesStatusLast(t *testing.T) {
 		}
 	}
 	steps := w.Jobs["cycle"].Steps
-	last := steps[len(steps)-1]
+	last := steps[indexOf(steps, "현황")]
 	if last.Name != "현황" || !strings.Contains(last.If, "!cancelled()") {
 		t.Fatalf("마지막 단계: %+v", last)
 	}
@@ -51,7 +51,7 @@ func TestStatusStepRunsAndKeepsSummaryClean(t *testing.T) {
 	}
 	_, w := loadCycle(t)
 	steps := w.Jobs["cycle"].Steps
-	script := steps[len(steps)-1].Run
+	script := steps[indexOf(steps, "현황")].Run
 	dir := t.TempDir()
 	sum := filepath.Join(dir, "summary")
 	os.WriteFile(sum, nil, 0o644)

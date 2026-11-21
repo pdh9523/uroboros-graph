@@ -33,6 +33,10 @@ on:
         description: "AI 세션 모델(비우면 기본값)"
         type: string
         default: ""
+      dashboard-branch:
+        description: "정적 대시보드를 스펙 저장소의 이 브랜치(예: gh-pages)에 index.html 로 게시한다. 비우면 게시하지 않고 아티팩트로만 보관한다. 비공개 저장소의 Pages 는 유료 플랜이 필요하다"
+        type: string
+        default: ""
       passes:
         description: "한 실행에서 최대 패스 수(1~10). 한 패스가 카탈로그·PR·이슈를 바꿨으면 같은 실행 안에서 한 패스 더 돈다. 1이면 한 번만 돈다"
         type: string
@@ -66,6 +70,7 @@ jobs:
       DECIDERS: ${{ inputs.deciders }}
       REQUIRED_CHECKS: ${{ inputs.required-checks }}
       PASSES: ${{ inputs.passes }}
+      DASHBOARD_BRANCH: ${{ inputs.dashboard-branch }}
     steps:
       # claude 인증은 구독 토큰(`claude setup-token`) 또는 API 키 중 하나면 된다. 값이 있는 것 하나만 내보낸다.
       # 둘 다 비워 둔 채 환경에 넣으면 CLI가 빈 값을 인증으로 오인할 수 있고, 둘 다 있으면 의도치 않은 API 과금이 날 수 있다.
@@ -142,7 +147,19 @@ jobs:
 
       # 진행 현황: 사람이 이슈와 PR을 일일이 열어 보지 않아도 무엇이 사람을 기다리는지 보여 준다.
       # 실행 요약에 붙이고, 스펙 저장소의 현황 이슈(하나)를 갱신하며 새로 생긴 결정은 코멘트로 알린다(-publish).
+      # 정적 대시보드(dashboard.html)도 만들어 아티팩트로 보관하고, 브랜치를 지정했으면 그 브랜치에 게시한다(Pages).
       - name: 현황
         if: ${{ !cancelled() }}
         shell: bash
-        run: ./graph status -spec-root spec -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" -publish -deciders "$DECIDERS" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          pages_args=()
+          [ -z "$DASHBOARD_BRANCH" ] || pages_args=(-pages-branch "$DASHBOARD_BRANCH")
+          ./graph status -spec-root spec -spec-repo "$SPEC_REPO" -dev-repo "$DEV_REPO" -publish -deciders "$DECIDERS" -html dashboard.html "${pages_args[@]}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 대시보드 보관
+        if: ${{ !cancelled() && hashFiles('dashboard.html') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: uroboros-dashboard
+          path: dashboard.html
+          retention-days: 14

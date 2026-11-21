@@ -58,9 +58,9 @@ func TestCycleStepRunsAllNodesViaOneCommandBeforeStatus(t *testing.T) {
 	if strings.Contains(st.Run, "${{") {
 		t.Errorf("run 에 표현식을 직접 보간하면 안 됨: %s", st.Run)
 	}
-	last := steps[len(steps)-1]
-	if last.Name != "현황" || !strings.Contains(last.If, "!cancelled()") {
-		t.Errorf("마지막 단계는 실패해도 항상 현황을 남겨야 함: %+v", last)
+	status := steps[indexOf(steps, "현황")]
+	if !strings.Contains(status.If, "!cancelled()") {
+		t.Errorf("현황은 실패해도 항상 남겨야 함: %+v", status)
 	}
 }
 

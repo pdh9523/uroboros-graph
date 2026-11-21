@@ -50,6 +50,8 @@ jobs:
       model: ${{ vars.UROBOROS_MODEL }}
       # 새로 결정할 것이 생기면 현황 이슈에 멘션할 사용자명(쉼표로 구분). 비우면 멘션 없이 코멘트만 달린다.
       deciders: ${{ vars.UROBOROS_DECIDERS }}
+      # 정적 대시보드를 게시할 스펙 저장소 브랜치(예: gh-pages). 비우면 아티팩트로만 보관한다. 비공개 저장소의 Pages 는 유료 플랜이 필요하다.
+      dashboard-branch: ${{ vars.UROBOROS_DASHBOARD_BRANCH }}
       # 한 실행에서 최대 패스 수. 진행이 있으면 사람의 이벤트를 기다리지 않고 같은 실행 안에서 이어 간다(1이면 한 번만).
       passes: ${{ vars.UROBOROS_PASSES || '4' }}
       # dev 노드의 GitHub 필수 상태 검사 확인(on|off). 필수 검사를 쓰지 않고 토큰에 검사 읽기 권한을 주지 않았다면 off.

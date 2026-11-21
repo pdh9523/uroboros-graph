@@ -1,6 +1,6 @@
 // graph는 자율 그래프 주도 개발의 실행 진입점이다.
 //
-//	graph status [-spec-root .] [-spec-repo o/n] [-dev-repo o/n] [-publish [-deciders a,b]]   파이프라인 현황(사람을 기다리는 것 우선), -publish 면 현황 이슈 갱신과 새 결정 알림
+//	graph status [-spec-root .] [-spec-repo o/n] [-dev-repo o/n] [-publish [-deciders a,b]] [-html FILE] [-pages-branch gh-pages]   파이프라인 현황(사람을 기다리는 것 우선), -publish 면 현황 이슈 갱신과 새 결정 알림
 //	graph init workflow -dev-repo o/n [-fe-repo o/n] [-out FILE]   GitHub Actions 순환 워크플로우 생성
 //	graph init notify -spec-repo o/n [-branch main] [-out FILE]    개발 저장소의 변경을 스펙 저장소 순환에 알리는 워크플로우 생성
 //	graph init spec-check [-tool-ref v0.1.0] [-out FILE]        스펙 PR 검사(PR 가드) 호출 파일 생성
@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -109,6 +110,8 @@ func runStatus(ctx context.Context, args []string) error {
 	specBase := fs.String("spec-base", "main", "스펙 저장소 기준 브랜치(카탈로그를 origin/<base>에서 읽는다)")
 	publish := fs.Bool("publish", false, "스펙 저장소의 현황 이슈를 갱신하고 새로 생긴 결정을 코멘트로 알린다")
 	decidersCSV := fs.String("deciders", "", "새 결정을 알릴 때 멘션할 GitHub 사용자명(쉼표로 구분, -publish 일 때)")
+	htmlOut := fs.String("html", "", "정적 대시보드(HTML 한 장)를 이 파일로 쓴다. 외부 리소스가 없는 자급자족 파일이다")
+	pagesBranch := fs.String("pages-branch", "", "정적 대시보드를 스펙 저장소의 이 브랜치(예: gh-pages)에 index.html 로 게시한다. 브랜치가 없으면 파일 하나만 가진 새 브랜치를 만든다. 비공개 저장소의 Pages 는 유료 플랜이 필요하다")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -139,6 +142,14 @@ func runStatus(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Print(rep.Markdown())
+	if *pagesBranch != "" && !validPagesBranch(*pagesBranch) {
+		return fmt.Errorf("-pages-branch 에 허용되지 않는 문자가 있다: %q", *pagesBranch)
+	}
+	if *htmlOut != "" || *pagesBranch != "" {
+		if err := writeDashboard(ctx, r, rep, *specRepo, *devRepo, *htmlOut, *pagesBranch); err != nil {
+			return err
+		}
+	}
 	if *publish {
 		// 표준 출력은 Actions 실행 요약에 붙으므로 갱신 결과는 표준 오류로 낸다.
 		res, err := status.Publish(ctx, &github.Client{R: r, Repo: *specRepo}, rep, deciders)
@@ -155,6 +166,47 @@ func runStatus(ctx context.Context, args []string) error {
 		}
 		if len(res.Notified) > 0 {
 			fmt.Fprintf(os.Stderr, "새 결정 %d건 알림\n", len(res.Notified))
+		}
+	}
+	return nil
+}
+
+var pagesBranchRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+
+// validPagesBranch 는 게시할 브랜치 이름이 안전한지 본다(API 경로에 그대로 들어간다).
+func validPagesBranch(b string) bool {
+	return pagesBranchRe.MatchString(b) && !strings.Contains(b, "..")
+}
+
+// writeDashboard 는 정적 대시보드를 만들어 파일로 쓰고, 지정했으면 스펙 저장소의 브랜치에 게시한다.
+func writeDashboard(ctx context.Context, r execx.Runner, rep *status.Report, specRepo, devRepo, htmlOut, pagesBranch string) error {
+	var tickets []github.Issue
+	if devRepo != "" {
+		ts, err := (&github.Client{R: r, Repo: devRepo}).ListIssues(ctx, "all", "ticket")
+		if err != nil {
+			return fmt.Errorf("개발 저장소 티켓 조회: %w", err)
+		}
+		tickets = ts
+	}
+	b, err := status.BuildDashboard(rep, tickets, status.DashOptions{Now: time.Now(), SpecRepo: specRepo, DevRepo: devRepo}).HTML()
+	if err != nil {
+		return err
+	}
+	if htmlOut != "" {
+		if err := os.WriteFile(htmlOut, b, 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "대시보드 %s 생성(%d바이트)\n", htmlOut, len(b))
+	}
+	if pagesBranch != "" {
+		changed, err := (&github.Client{R: r, Repo: specRepo}).PublishFile(ctx, pagesBranch, "index.html", b, "chore: 대시보드 갱신", status.SameDashboard)
+		if err != nil {
+			return fmt.Errorf("대시보드 게시(%s): %w", pagesBranch, err)
+		}
+		if changed {
+			fmt.Fprintf(os.Stderr, "대시보드를 %s 브랜치에 게시\n", pagesBranch)
+		} else {
+			fmt.Fprintf(os.Stderr, "대시보드 변경 없음(%s)\n", pagesBranch)
 		}
 	}
 	return nil

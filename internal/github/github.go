@@ -3,7 +3,9 @@
 package github
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -22,6 +24,8 @@ type Issue struct {
 	Labels []string
 	// CreatedAt은 생성 시각이다(알 수 없으면 zero). 사람이 얼마나 기다렸는지 보여 주는 데 쓴다.
 	CreatedAt time.Time
+	// ClosedAt은 닫힌 시각이다(열려 있거나 알 수 없으면 zero). 개발 기간을 계산하는 데 쓴다.
+	ClosedAt time.Time
 }
 
 type PR struct {
@@ -83,7 +87,7 @@ func names(ls []ghLabel) []string {
 func (c *Client) ListIssues(ctx context.Context, state string, labels ...string) ([]Issue, error) {
 	// 주의: gh의 --label 필터는 검색 인덱스를 써서 생성 후 수 초간 결과에 안 나온다(실측 4~6초).
 	// 착수 차단 판단이 이 조회에 달려 있으므로 전부 가져와 클라이언트에서 거른다.
-	out, err := c.gh(ctx, "issue", "list", "--state", state, "--limit", "500", "--json", "number,title,body,state,url,labels,createdAt")
+	out, err := c.gh(ctx, "issue", "list", "--state", state, "--limit", "500", "--json", "number,title,body,state,url,labels,createdAt,closedAt")
 	if err != nil {
 		return nil, err
 	}
@@ -95,13 +99,14 @@ func (c *Client) ListIssues(ctx context.Context, state string, labels ...string)
 		URL       string    `json:"url"`
 		Labels    []ghLabel `json:"labels"`
 		CreatedAt string    `json:"createdAt"`
+		ClosedAt  string    `json:"closedAt"`
 	}
 	if err := json.Unmarshal([]byte(out), &raw); err != nil {
 		return nil, fmt.Errorf("이슈 목록 파싱: %w", err)
 	}
 	res := make([]Issue, 0, len(raw))
 	for _, r := range raw {
-		is := Issue{Number: r.Number, Title: r.Title, Body: r.Body, State: r.State, URL: r.URL, Labels: names(r.Labels), CreatedAt: parseTime(r.CreatedAt)}
+		is := Issue{Number: r.Number, Title: r.Title, Body: r.Body, State: r.State, URL: r.URL, Labels: names(r.Labels), CreatedAt: parseTime(r.CreatedAt), ClosedAt: parseTime(r.ClosedAt)}
 		if hasAll(is.Labels, labels) {
 			res = append(res, is)
 		}
@@ -331,4 +336,130 @@ func (c *Client) RequiredChecks(ctx context.Context, number int) ([]CheckRun, er
 		cs[i] = CheckRun{Name: r.Name, Bucket: r.Bucket, URL: r.Link}
 	}
 	return cs, nil
+}
+
+// api 는 `gh api` 를 호출한다. 요청 본문은 JSON 으로 표준 입력에 넘긴다(빈 배열 같은 값을 -f 로는 보낼 수 없다).
+// `gh api` 는 -R 을 받지 않으므로 저장소는 경로에 넣는다.
+func (c *Client) api(ctx context.Context, method, path string, body any) (execx.Result, error) {
+	args := []string{"api", "-X", method, path}
+	cmd := execx.Cmd{Name: "gh"}
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return execx.Result{}, err
+		}
+		args = append(args, "--input", "-")
+		cmd.Stdin = string(b)
+	}
+	cmd.Args = args
+	return c.R.Run(ctx, cmd)
+}
+
+func isNotFound(r execx.Result) bool {
+	return r.ExitCode != 0 && (strings.Contains(r.Stderr, "Not Found") || strings.Contains(r.Stderr, "HTTP 404"))
+}
+
+// PublishFile 은 브랜치의 파일 하나를 content 로 만든다(이미 같으면 아무것도 하지 않는다). 바뀌었으면 true.
+// same 은 현재 내용과 새 내용을 같은 것으로 볼지 정한다(nil 이면 바이트가 같을 때).
+//
+// 브랜치가 없으면 **부모 없는(orphan) 커밋**으로 파일 하나만 가진 브랜치를 만든다. 기본 브랜치에서 갈라 만들면 스펙·카탈로그 같은
+// 저장소 내용 전체가 그 브랜치에 실려 정적 사이트(Pages)로 공개될 수 있다. 정적 대시보드는 파일 하나만 있으면 된다.
+func (c *Client) PublishFile(ctx context.Context, branch, path string, content []byte, message string, same func(current, next []byte) bool) (bool, error) {
+	enc := base64.StdEncoding.EncodeToString(content)
+	repo := "repos/" + c.Repo
+
+	ref, err := c.api(ctx, "GET", repo+"/git/ref/heads/"+branch, nil)
+	if err != nil {
+		return false, err
+	}
+	if isNotFound(ref) {
+		blob, err := c.apiOK(ctx, "POST", repo+"/git/blobs", map[string]any{"content": enc, "encoding": "base64"})
+		if err != nil {
+			return false, fmt.Errorf("blob 생성: %w", err)
+		}
+		blobSHA, err := jsonField(blob, "sha")
+		if err != nil {
+			return false, err
+		}
+		tree, err := c.apiOK(ctx, "POST", repo+"/git/trees", map[string]any{"tree": []map[string]string{{"path": path, "mode": "100644", "type": "blob", "sha": blobSHA}}})
+		if err != nil {
+			return false, fmt.Errorf("tree 생성: %w", err)
+		}
+		treeSHA, err := jsonField(tree, "sha")
+		if err != nil {
+			return false, err
+		}
+		commit, err := c.apiOK(ctx, "POST", repo+"/git/commits", map[string]any{"message": message, "tree": treeSHA, "parents": []string{}})
+		if err != nil {
+			return false, fmt.Errorf("commit 생성: %w", err)
+		}
+		commitSHA, err := jsonField(commit, "sha")
+		if err != nil {
+			return false, err
+		}
+		if _, err := c.apiOK(ctx, "POST", repo+"/git/refs", map[string]any{"ref": "refs/heads/" + branch, "sha": commitSHA}); err != nil {
+			return false, fmt.Errorf("브랜치 생성: %w", err)
+		}
+		return true, nil
+	}
+	if ref.ExitCode != 0 {
+		return false, fmt.Errorf("브랜치 조회 실패(종료 코드 %d): %s", ref.ExitCode, strings.TrimSpace(ref.Stderr))
+	}
+
+	cur, err := c.api(ctx, "GET", repo+"/contents/"+path+"?ref="+branch, nil)
+	if err != nil {
+		return false, err
+	}
+	body := map[string]any{"message": message, "content": enc, "branch": branch}
+	switch {
+	case isNotFound(cur): // 브랜치는 있지만 파일이 없다
+	case cur.ExitCode != 0:
+		return false, fmt.Errorf("파일 조회 실패(종료 코드 %d): %s", cur.ExitCode, strings.TrimSpace(cur.Stderr))
+	default:
+		var f struct {
+			SHA     string `json:"sha"`
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(cur.Stdout), &f); err != nil {
+			return false, fmt.Errorf("파일 정보 파싱: %w", err)
+		}
+		current, derr := base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
+		if derr == nil {
+			equal := bytes.Equal(current, content)
+			if same != nil {
+				equal = same(current, content)
+			}
+			if equal {
+				return false, nil // 같다(같은 것으로 보는 기준은 호출하는 쪽이 정한다: 생성 시각만 다른 대시보드는 같은 것이다)
+			}
+		}
+		body["sha"] = f.SHA
+	}
+	if _, err := c.apiOK(ctx, "PUT", repo+"/contents/"+path, body); err != nil {
+		return false, fmt.Errorf("파일 갱신: %w", err)
+	}
+	return true, nil
+}
+
+func (c *Client) apiOK(ctx context.Context, method, path string, body any) (string, error) {
+	r, err := c.api(ctx, method, path, body)
+	if err != nil {
+		return "", err
+	}
+	if r.ExitCode != 0 {
+		return "", fmt.Errorf("gh api %s %s 실패(종료 코드 %d): %s", method, path, r.ExitCode, strings.TrimSpace(r.Stderr+r.Stdout))
+	}
+	return r.Stdout, nil
+}
+
+func jsonField(doc, field string) (string, error) {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(doc), &m); err != nil {
+		return "", fmt.Errorf("응답 파싱: %w", err)
+	}
+	v, _ := m[field].(string)
+	if v == "" {
+		return "", fmt.Errorf("응답에 %q 가 없다: %s", field, strings.TrimSpace(doc))
+	}
+	return v, nil
 }

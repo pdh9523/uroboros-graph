@@ -41,3 +41,17 @@ func TestCycleNodeArgsMatchTheStandaloneCommands(t *testing.T) {
 		t.Errorf("노드 5개: %v", a)
 	}
 }
+
+func TestValidPagesBranch(t *testing.T) {
+	for _, ok := range []string{"gh-pages", "pages", "docs/site", "release-1.0", "a_b"} {
+		if !validPagesBranch(ok) {
+			t.Errorf("%q: 허용돼야 함", ok)
+		}
+	}
+	// 브랜치 이름은 API 경로에 그대로 들어간다.
+	for _, bad := range []string{"", "-flag", "a b", "a;b", "a\nb", "../x", "a/../b", "a?x=1", "a#b", "a\"b", ".hidden"} {
+		if validPagesBranch(bad) {
+			t.Errorf("%q: 거부돼야 함", bad)
+		}
+	}
+}
