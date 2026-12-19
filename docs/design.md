@@ -122,6 +122,8 @@
 ```
 자리표시자: `{out}` `{port}` `{base_url}` `{accounts}` `{withdrawn}`. 서버 시드와 E2E 환경이 **같은 값**을 쓰도록 계정을 한 번만 만든다. 이 어댑터는 'main이 곧 배포본'이라고 보고 해당 리비전을 임시 워크트리에 빌드해 로컬에서 띄운다. 실제 배포 환경이 있는 프로젝트는 `verify.Deployer`(`Deployed`, `Deploy`)를 직접 구현해 대체한다. E2E 실행기는 스펙 저장소에 `go.mod`가 없어도 임시 모듈에서 `go mod tidy` 후 `go test`를 돌린다.
 
+**다른 어댑터.** `verify.json` 의 `"adapter"` 로 고른다(`cmd/graph/verifyadapter.go`, 기본 `localgo`). 브라우저 확장(WXT)은 `internal/adapters/wxt` — [wxt.md](wxt.md).
+
 **알려진 한계**
 - 'main이 곧 배포본'이라는 가정이라 배포 지연을 실제로 모사하지 못한다(`Deployer` 교체로 해결).
 - 시드 계정 수·형식(`u%d@example.com`)이 어댑터에 박혀 있다. 프로젝트가 다른 형식을 요구하면 어댑터 확장이 필요하다.

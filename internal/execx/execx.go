@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
+	"sort"
+	"strings"
 )
 
 type Result struct {
@@ -70,4 +73,26 @@ func Ok(r Result, err error) (Result, error) {
 		return r, &ExitError{Result: r}
 	}
 	return r, nil
+}
+
+var secretEnvRe = regexp.MustCompile(`(?i)(token|secret|password|passwd|api_?key|credential|private_?key)`)
+
+// ScrubArgs는 환경에서 비밀로 보이는 변수를 지우는 `env -u NAME ...` 인자다. 비밀이 없으면 nil이다.
+//
+// AI가 쓴 코드(검사, 빌드 스크립트, E2E)를 실행할 때 순환 환경의 GitHub 토큰과 claude 인증이 새어 나가지 않게 한다.
+// 이름에 token·secret·password·api key·credential 이 들어간 변수를 지우고 PATH, HOME 같은 것은 그대로 둔다.
+func ScrubArgs(environ []string) []string {
+	var names []string
+	for _, kv := range environ {
+		name, _, ok := strings.Cut(kv, "=")
+		if ok && secretEnvRe.MatchString(name) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	var args []string
+	for _, n := range names {
+		args = append(args, "-u", n)
+	}
+	return args
 }

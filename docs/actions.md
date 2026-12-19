@@ -30,7 +30,7 @@ graph init workflow -dev-repo owner/dev [-fe-repo owner/fe] [-tool-ref v0.1.0]
 | 변수 | `UROBOROS_REQUIRED_CHECKS` | 선택. `off` 이면 dev 노드가 GitHub 필수 상태 검사를 확인하지 않는다(필수 검사를 쓰지 않거나, 세분화 PAT 처럼 검사 결과를 읽을 수 없는 토큰을 쓸 때). 기본 `on` |
 | 변수 | `UROBOROS_DECIDERS` | 선택. 새로 결정할 것이 생겼을 때 현황 이슈에서 멘션할 GitHub 사용자명(쉼표로 구분). 비우면 멘션 없이 코멘트만 달려 **본인에게 알림이 가지 않으니** 본인 사용자명을 넣는 것을 권한다 |
 
-스펙 저장소 루트에 `verify.json`(서버 시드와 E2E 환경을 잇는 설정)과 `plan/`(기획서), `catalog.json`이 있어야 한다.
+스펙 저장소 루트에 `verify.json`(서버 시드와 E2E 환경을 잇는 설정. `adapter` 키로 검증 어댑터를 고른다: 기본 `localgo`(Go 서버), 브라우저 확장은 `wxt` → [docs/wxt.md](wxt.md))과 `plan/`(기획서), `catalog.json`이 있어야 한다.
 
 ## claude 인증: 구독 토큰 또는 API 키 (하나면 된다)
 

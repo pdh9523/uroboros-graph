@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -101,28 +99,11 @@ type CheckResult struct {
 
 const maxCheckOutput = 1500
 
-var secretEnvRe = regexp.MustCompile(`(?i)(token|secret|password|passwd|api_?key|credential|private_?key)`)
-
-// scrubArgs는 환경에서 비밀로 보이는 변수를 지우는 `env -u NAME ...` 인자다.
+// scrubArgs는 환경에서 비밀로 보이는 변수를 지우는 `env -u NAME ...` 인자다(execx.ScrubArgs).
 //
 // 검사는 AI가 쓴 코드(테스트 포함)를 실행한다. 순환의 환경에는 GitHub 토큰과 claude 인증이 들어 있으므로
-// 그대로 실행하면 AI가 쓴 코드가 이를 읽어 밖으로 보낼 수 있다. 이름에 token·secret·password·api key·credential 이
-// 들어간 변수를 지운 채 실행한다(PATH, HOME, GOPATH 같은 것은 그대로 둔다).
-func scrubArgs(environ []string) []string {
-	var names []string
-	for _, kv := range environ {
-		name, _, ok := strings.Cut(kv, "=")
-		if ok && secretEnvRe.MatchString(name) {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	var args []string
-	for _, n := range names {
-		args = append(args, "-u", n)
-	}
-	return args
-}
+// 그대로 실행하면 AI가 쓴 코드가 이를 읽어 밖으로 보낼 수 있다.
+func scrubArgs(environ []string) []string { return execx.ScrubArgs(environ) }
 
 func tailText(s string, max int) string {
 	r := []rune(strings.TrimSpace(s))

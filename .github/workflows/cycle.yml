@@ -119,6 +119,30 @@ jobs:
         with:
           go-version-file: tool/go.mod
           cache-dependency-path: tool/go.sum
+      # 스펙 저장소 verify.json 의 "adapter" 가 wxt 면 확장 빌드·E2E 에 필요한 것을 깐다(Node, 패키지 매니저, Chromium 시스템 라이브러리, 가상 디스플레이).
+      # 브라우저 본체와 E2E 의존성은 어댑터가 E2E 마다 설치한다. 다른 어댑터면 아무것도 하지 않는다.
+      - name: 검증 어댑터 환경 확인
+        id: verify-adapter
+        shell: bash
+        run: |
+          adapter=$(jq -r '.adapter // "localgo"' spec/verify.json 2>/dev/null || echo localgo)
+          echo "adapter=$adapter" >> "$GITHUB_OUTPUT"
+          echo "검증 어댑터: $adapter"
+      # Node 를 바꾸면 전역 설치 위치가 달라지므로 claude CLI 설치보다 먼저 한다.
+      - name: wxt 검증 환경(Node·pnpm)
+        if: steps.verify-adapter.outputs.adapter == 'wxt'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: wxt 검증 환경(pnpm·Chromium 라이브러리·Xvfb)
+        if: steps.verify-adapter.outputs.adapter == 'wxt'
+        shell: bash
+        run: |
+          set -e
+          corepack enable
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb
+          npx -y playwright@latest install-deps chromium
       - name: claude CLI 설치
         run: npm install -g @anthropic-ai/claude-code
       - name: graph 빌드

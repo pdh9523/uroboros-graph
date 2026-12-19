@@ -16,6 +16,7 @@ internal/core/   결정론적 핵심: 상태 머신·게이트·선별·변경 �
 internal/github/ 이슈·PR·라벨 어댑터(gh CLI)와 규약  ← 구현됨
 internal/ai/     세션 러너(claude -p, 턴 한도), draft PR 복구  ← 구현됨
 internal/nodes/  upstream · spec-drive · dev · verify · audit
+internal/adapters/ 검증 어댑터 — localgo(Go 서버), wxt(브라우저 확장, docs/wxt.md)
 adapters/        입력(기획서)·출력(배포, FE 이슈) — 프로젝트별
 cmd/graph/       CLI (status, run <node>, init)
 dashboard/       진행 현황 정적 페이지

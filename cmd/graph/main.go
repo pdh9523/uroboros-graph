@@ -29,7 +29,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pdh9523/uroboros-graph/internal/adapters/localgo"
 	"github.com/pdh9523/uroboros-graph/internal/ai"
 	"github.com/pdh9523/uroboros-graph/internal/check"
 	"github.com/pdh9523/uroboros-graph/internal/core"
@@ -645,11 +644,11 @@ func runVerify(ctx context.Context, args []string) error {
 	if *cfgPath == "" {
 		*cfgPath = filepath.Join(absSpec, "verify.json")
 	}
-	cfg, err := localgo.LoadConfig(*cfgPath)
-	if err != nil {
-		return fmt.Errorf("검증 어댑터 설정(%s): %w", *cfgPath, err)
-	}
 	r := execx.OS{}
+	deployer, e2e, err := verifyAdapter(*cfgPath, r, absDev, *base)
+	if err != nil {
+		return err
+	}
 	if *specRepo == "" {
 		if *specRepo, err = inferRepo(ctx, r, absSpec); err != nil {
 			return fmt.Errorf("스펙 저장소를 추정하지 못했다(-spec-repo로 지정): %w", err)
@@ -674,8 +673,8 @@ func runVerify(ctx context.Context, args []string) error {
 			SessionTimeout: *timeout, Model: *model, PluginDirs: pluginDirs, E2ERetries: *retries},
 		Dev:       devHub,
 		Spec:      specHub,
-		Deploy:    &localgo.Deployer{R: r, DevRoot: absDev, Base: *base, Cfg: cfg},
-		E2E:       &localgo.E2ERunner{R: r},
+		Deploy:    deployer,
+		E2E:       e2e,
 		Git:       &gitws.Ancestry{R: r, Repo: absDev},
 		AI:        &ai.Runner{R: r},
 		DevWS:     &gitws.Worktrees{R: r, Repo: absDev, Base: *base},
@@ -734,11 +733,11 @@ func runAudit(ctx context.Context, args []string) error {
 	if *cfgPath == "" {
 		*cfgPath = filepath.Join(absSpec, "verify.json")
 	}
-	cfg, err := localgo.LoadConfig(*cfgPath)
-	if err != nil {
-		return fmt.Errorf("검증 어댑터 설정(%s): %w", *cfgPath, err)
-	}
 	r := execx.OS{}
+	deployer, e2e, err := verifyAdapter(*cfgPath, r, absDev, *base)
+	if err != nil {
+		return err
+	}
 	if *specRepo == "" {
 		if *specRepo, err = inferRepo(ctx, r, absSpec); err != nil {
 			return fmt.Errorf("스펙 저장소를 추정하지 못했다(-spec-repo로 지정): %w", err)
@@ -764,8 +763,8 @@ func runAudit(ctx context.Context, args []string) error {
 			SessionTimeout: *timeout, Model: *model, PluginDirs: pluginDirs},
 		Dev:       devHub,
 		Spec:      specHub,
-		Deploy:    &localgo.Deployer{R: r, DevRoot: absDev, Base: *base, Cfg: cfg},
-		E2E:       &localgo.E2ERunner{R: r},
+		Deploy:    deployer,
+		E2E:       e2e,
 		AI:        &ai.Runner{R: r},
 		DevWS:     &gitws.Worktrees{R: r, Repo: absDev, Base: *base},
 		SpecWS:    &gitws.Worktrees{R: r, Repo: absSpec, Base: *specBase},
