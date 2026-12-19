@@ -56,4 +56,8 @@ jobs:
       passes: ${{ vars.UROBOROS_PASSES || '4' }}
       # dev 노드의 GitHub 필수 상태 검사 확인(on|off). 필수 검사를 쓰지 않고 토큰에 검사 읽기 권한을 주지 않았다면 off.
       required-checks: ${{ vars.UROBOROS_REQUIRED_CHECKS || 'on' }}
-    secrets: inherit
+    # inherit 는 소유자가 다른 도구 저장소에는 값을 넘기지 않아 하나씩 넘긴다. claude 인증은 둘 중 있는 것 하나면 된다.
+    secrets:
+      UROBOROS_TOKEN: ${{ secrets.UROBOROS_TOKEN }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

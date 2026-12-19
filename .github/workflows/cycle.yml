@@ -49,6 +49,16 @@ on:
         description: "새로 결정할 것이 생겼을 때 멘션할 GitHub 사용자명(쉼표로 구분, 비우면 멘션 없이 코멘트만)"
         type: string
         default: ""
+    # 호출 파일이 시크릿을 하나씩 넘긴다. `secrets: inherit` 는 같은 조직·엔터프라이즈 안에서만 값을 넘기므로,
+    # 도구 저장소와 프로젝트 저장소의 소유자가 다르면(개인 계정의 도구를 조직이 쓰는 경우 등) 값이 비어 온다.
+    # 없어도 되는 것은 없으므로 required 는 두지 않고(claude 인증은 둘 중 하나면 된다) 첫 단계가 비었는지 확인해 이유를 알려 준다.
+    secrets:
+      UROBOROS_TOKEN:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
 
 permissions:
   contents: read # 실제 쓰기는 UROBOROS_TOKEN 으로 한다
@@ -80,7 +90,7 @@ jobs:
           OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           missing=0
-          [ -n "$GH_TOKEN" ] || { echo "::error::시크릿 UROBOROS_TOKEN 이 없다(스펙·개발·도구 저장소에 contents·pull-requests·issues 권한이 있는 토큰). 호출 파일에 secrets: inherit 가 있는지도 확인한다"; missing=1; }
+          [ -n "$GH_TOKEN" ] || { echo "::error::시크릿 UROBOROS_TOKEN 이 없다(스펙·개발·도구 저장소에 contents·pull-requests·issues 권한이 있는 토큰). 호출 파일의 secrets: 에 UROBOROS_TOKEN 을 넘기고 있는지도 확인한다(inherit 는 소유자가 다른 저장소에 값을 넘기지 않는다)"; missing=1; }
           if [ -n "$OAUTH_TOKEN" ]; then
             echo "CLAUDE_CODE_OAUTH_TOKEN=$OAUTH_TOKEN" >> "$GITHUB_ENV"
             echo "claude 인증: 구독 토큰(CLAUDE_CODE_OAUTH_TOKEN)"

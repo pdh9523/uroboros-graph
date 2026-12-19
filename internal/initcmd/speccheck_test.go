@@ -60,8 +60,11 @@ func TestSpecCheckCallerShape(t *testing.T) {
 	if !strings.HasSuffix(j.Uses, "@"+j.With["tool-ref"]) {
 		t.Error("uses ref 와 tool-ref 가 같아야 함")
 	}
-	if j.With["base-ref"] != "${{ github.base_ref }}" || j.Secrets != "inherit" {
-		t.Errorf("base-ref/secrets: %v %q", j.With, j.Secrets)
+	if j.With["base-ref"] != "${{ github.base_ref }}" {
+		t.Errorf("base-ref: %v", j.With)
+	}
+	if len(j.Secrets) != 1 || j.Secrets["UROBOROS_TOKEN"] != "${{ secrets.UROBOROS_TOKEN }}" {
+		t.Errorf("UROBOROS_TOKEN 하나만 명시적으로 넘겨야 함(inherit 는 소유자가 다르면 값이 비어 온다): %v", j.Secrets)
 	}
 	// 이 검사는 킬 스위치와 무관하다(비용이 없는 안전장치이므로 자동화를 꺼도 스펙 PR 가드는 동작해야 한다).
 	if j.If != "" {

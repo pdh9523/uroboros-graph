@@ -19,6 +19,10 @@ on:
         description: "빌드할 도구의 브랜치·태그(호출 파일의 uses 참조와 같게 둔다)"
         type: string
         default: "main"
+    # 호출 파일이 시크릿을 하나씩 넘긴다(`secrets: inherit` 는 소유자가 다른 저장소에는 값을 넘기지 않는다).
+    secrets:
+      UROBOROS_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -34,7 +38,7 @@ jobs:
         env:
           TOKEN: ${{ secrets.UROBOROS_TOKEN }}
         run: |
-          [ -n "$TOKEN" ] || { echo "::error::시크릿 UROBOROS_TOKEN 이 없다(비공개 도구 저장소를 내려받는 데 쓴다). 호출 파일에 secrets: inherit 가 있는지도 확인한다"; exit 1; }
+          [ -n "$TOKEN" ] || { echo "::error::시크릿 UROBOROS_TOKEN 이 없다(비공개 도구 저장소를 내려받는 데 쓴다). 호출 파일의 secrets: 에 UROBOROS_TOKEN 을 넘기고 있는지도 확인한다(inherit 는 소유자가 다른 저장소에 값을 넘기지 않는다)"; exit 1; }
 
       # PR 이벤트의 기본 체크아웃은 병합 결과(HEAD)다. merge-base 를 구하려면 전체 이력이 필요하다.
       - name: 스펙 저장소 체크아웃

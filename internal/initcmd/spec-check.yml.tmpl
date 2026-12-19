@@ -17,4 +17,6 @@ jobs:
       base-ref: ${{ github.base_ref }}
       tool-repo: [[ .ToolRepo ]]
       tool-ref: [[ .ToolRef ]]
-    secrets: inherit
+    # inherit 는 소유자가 다른 도구 저장소에는 값을 넘기지 않아 하나씩 넘긴다.
+    secrets:
+      UROBOROS_TOKEN: ${{ secrets.UROBOROS_TOKEN }}

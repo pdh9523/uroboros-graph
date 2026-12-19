@@ -24,7 +24,7 @@ type job struct {
 	If             string            `yaml:"if"`
 	Uses           string            `yaml:"uses"`
 	With           map[string]string `yaml:"with"`
-	Secrets        string            `yaml:"secrets"`
+	Secrets        map[string]string `yaml:"secrets"`
 	RunsOn         string            `yaml:"runs-on"`
 	TimeoutMinutes int               `yaml:"timeout-minutes"`
 	Env            map[string]string `yaml:"env"`
@@ -121,7 +121,7 @@ func TestRenderedCallerIsValidYAMLWithNoLeftovers(t *testing.T) {
 	if w.Name != "uroboros" || w.Jobs["cycle"].Uses == "" {
 		t.Errorf("호출 파일 골격: %+v", w.Jobs)
 	}
-	if n := strings.Count(out, "\n"); n > 60 {
+	if n := strings.Count(out, "\n"); n > 65 { // 시크릿을 하나씩 넘기는 줄(5줄)이 있다
 		t.Errorf("호출 파일은 짧아야 한다(로직은 재사용 워크플로우에): %d줄", n)
 	}
 }
@@ -139,9 +139,15 @@ func TestCallerSafetyGuards(t *testing.T) {
 	if w.Permissions["contents"] != "read" {
 		t.Errorf("기본 토큰 권한은 최소여야 함: %v", w.Permissions)
 	}
-	// 시크릿은 상속으로만 넘긴다. 값이 호출 파일에 박히면 안 된다.
-	if j.Secrets != "inherit" {
-		t.Errorf("secrets: inherit 가 없으면 재사용 워크플로우가 UROBOROS_TOKEN 을 받지 못한다: %q", j.Secrets)
+	// 시크릿은 호출 쪽 시크릿을 하나씩 참조해 넘긴다. 값이 호출 파일에 박히면 안 된다.
+	// `secrets: inherit` 는 도구 저장소와 소유자가 다르면(개인 계정의 도구를 조직이 쓰는 경우) 값이 비어 오므로 쓰지 않는다.
+	for _, name := range []string{"UROBOROS_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} {
+		if want := "${{ secrets." + name + " }}"; j.Secrets[name] != want {
+			t.Errorf("secrets.%s = %q, want %q", name, j.Secrets[name], want)
+		}
+	}
+	if len(j.Secrets) != 3 {
+		t.Errorf("넘기는 시크릿은 정확히 이 셋이어야 함: %v", j.Secrets)
 	}
 }
 
